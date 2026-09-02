@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PenToolkit</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="app">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="logo">&#9741;</span>
+      <div>
+        <h1>PenToolkit</h1>
+        <small>recon suite</small>
+      </div>
+    </div>
+    <nav id="nav">
+      <button class="nav-item active" data-view="dorks">&#128269; Google Dorks</button>
+      <button class="nav-item" data-view="portscan">&#128225; Port Scanner</button>
+      <button class="nav-item" data-view="dns">&#127760; DNS / WHOIS</button>
+      <button class="nav-item" data-view="headers">&#128220; HTTP Headers</button>
+      <button class="nav-item" data-view="subdomain">&#127793; Subdomínios</button>
+      <button class="nav-item" data-view="dirscan">&#128193; Directory Scan</button>
+      <button class="nav-item" data-view="utils">&#128295; Utils</button>
+    </nav>
+    <div class="warn">
+      &#9888; Uso autorizado somente. Teste apenas alvos que você possui ou
+      tem permissão escrita para avaliar.
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <main class="main">
+
+    <!-- Google Dorks -->
+    <section class="view active" id="view-dorks">
+      <header><h2>&#128269; Google Dorks</h2>
+        <p>Gera queries de busca avançada categorizadas e links prontos para reconhecimento OSINT.</p></header>
+      <div class="controls">
+        <input type="text" id="dork-domain" placeholder="exemplo.com">
+        <select id="dork-engine">
+          <option value="google">Google</option>
+          <option value="bing">Bing</option>
+          <option value="duckduckgo">DuckDuckGo</option>
+        </select>
+        <button class="run" onclick="runDorks()">Gerar</button>
+      </div>
+      <div class="cats" id="dork-cats">
+        {% for c in categories %}
+        <label class="chip"><input type="checkbox" value="{{ c }}" checked> {{ c }}</label>
+        {% endfor %}
+      </div>
+      <div class="output" id="dork-out"></div>
+    </section>
+
+    <!-- Port Scanner -->
+    <section class="view" id="view-portscan">
+      <header><h2>&#128225; Port Scanner</h2>
+        <p>Scan TCP connect multithread. Deixe portas em branco para usar as comuns.</p></header>
+      <div class="controls">
+        <input type="text" id="ps-host" placeholder="host ou IP">
+        <input type="text" id="ps-ports" placeholder="portas: 80,443 ou 1-1024 (opcional)">
+        <button class="run" onclick="runPortscan()">Escanear</button>
+      </div>
+      <div class="output" id="ps-out"></div>
+    </section>
+
+    <!-- DNS / WHOIS -->
+    <section class="view" id="view-dns">
+      <header><h2>&#127760; DNS / WHOIS</h2>
+        <p>Registros DNS e consulta WHOIS do domínio.</p></header>
+      <div class="controls">
+        <input type="text" id="dns-domain" placeholder="exemplo.com">
+        <button class="run" onclick="runDns()">DNS</button>
+        <button class="run alt" onclick="runWhois()">WHOIS</button>
+      </div>
+      <div class="output" id="dns-out"></div>
+    </section>
+
+    <!-- HTTP Headers -->
+    <section class="view" id="view-headers">
+      <header><h2>&#128220; HTTP Headers</h2>
+        <p>Analisa headers de resposta, headers de segurança e fingerprint de tecnologias.</p></header>
+      <div class="controls">
+        <input type="text" id="hd-url" placeholder="https://exemplo.com">
+        <button class="run" onclick="runHeaders()">Analisar</button>
+      </div>
+      <div class="output" id="hd-out"></div>
+    </section>
+
+    <!-- Subdomain -->
+    <section class="view" id="view-subdomain">
+      <header><h2>&#127793; Enumeração de Subdomínios</h2>
+        <p>Brute-force DNS de subdomínios comuns (só resolução, sem tráfego ao alvo).</p></header>
+      <div class="controls">
+        <input type="text" id="sub-domain" placeholder="exemplo.com">
+        <button class="run" onclick="runSubdomain()">Enumerar</button>
+      </div>
+      <div class="output" id="sub-out"></div>
+    </section>
+
+    <!-- Directory Scan -->
+    <section class="view" id="view-dirscan">
+      <header><h2>&#128193; Directory Scan</h2>
+        <p>Descoberta de diretórios/arquivos comuns. Envia requisições ao alvo.</p></header>
+      <div class="controls">
+        <input type="text" id="dir-url" placeholder="https://exemplo.com">
+        <button class="run" onclick="runDirscan()">Escanear</button>
+      </div>
+      <div class="output" id="dir-out"></div>
+    </section>
+
+    <!-- Utils -->
+    <section class="view" id="view-utils">
+      <header><h2>&#128295; Utilidades</h2>
+        <p>Encoders/decoders, hashes, identificação de hash e gerador de senhas.</p></header>
+
+      <div class="util-block">
+        <h3>Encode / Decode</h3>
+        <div class="controls">
+          <textarea id="u-text" placeholder="texto..."></textarea>
+        </div>
+        <div class="controls">
+          <select id="u-method">
+            <option value="base64">Base64</option>
+            <option value="url">URL</option>
+            <option value="hex">Hex</option>
+            <option value="html">HTML</option>
+          </select>
+          <button class="run" onclick="runEncode('encode')">Encode</button>
+          <button class="run alt" onclick="runEncode('decode')">Decode</button>
+        </div>
+        <div class="output" id="u-enc-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Hashes</h3>
+        <div class="controls">
+          <input type="text" id="u-hash-text" placeholder="texto para gerar hashes">
+          <button class="run" onclick="runHashes()">Gerar</button>
+        </div>
+        <div class="output" id="u-hash-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Identificar Hash</h3>
+        <div class="controls">
+          <input type="text" id="u-id-hash" placeholder="cole um hash">
+          <button class="run" onclick="runIdentify()">Identificar</button>
+        </div>
+        <div class="output" id="u-id-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Gerador de Senhas</h3>
+        <div class="controls">
+          <input type="number" id="u-pw-len" value="16" min="4" max="128" style="max-width:90px">
+          <label class="chip"><input type="checkbox" id="u-pw-upper" checked> A-Z</label>
+          <label class="chip"><input type="checkbox" id="u-pw-digits" checked> 0-9</label>
+          <label class="chip"><input type="checkbox" id="u-pw-symbols" checked> símbolos</label>
+          <button class="run" onclick="runPassword()">Gerar</button>
+        </div>
+        <div class="output" id="u-pw-out"></div>
+      </div>
+    </section>
+
+  </main>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

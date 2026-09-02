@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>PenToolkit</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <!-- Topo mobile: seletor de ferramenta -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">&#9741;</span>
+      <div><h1>PenToolkit</h1><small>recon suite</small></div>
+    </div>
+    <select id="tool-select">
+      <option value="dorks">&#128269; Google Dorks</option>
+      <option value="portscan">&#128225; Port Scanner</option>
+      <option value="dns">&#127760; DNS / WHOIS</option>
+      <option value="headers">&#128220; HTTP Headers</option>
+      <option value="subdomain">&#127793; Subdomínios</option>
+      <option value="dirscan">&#128193; Directory Scan</option>
+      <option value="wifi">&#128246; WiFi Recon</option>
+      <option value="wificrack">&#128273; WiFi Crack</option>
+      <option value="cve">&#128737; CVE Search</option>
+      <option value="osint">&#128373; Coleta OSINT</option>
+      <option value="crawl">&#128375; Crawler + JS</option>
+      <option value="lan">&#128421; Rede Local</option>
+      <option value="userhunt">&#129535; Caça Username</option>
+      <option value="webtest">&#129514; Testes Web</option>
+      <option value="repeater">&#128257; HTTP Repeater</option>
+      <option value="netcat">&#128268; Netcat</option>
+      <option value="fuzzer">&#127919; Fuzzer</option>
+      <option value="brute">&#128272; Brute / SQLi / Hash</option>
+      <option value="jwt">&#127915; JWT / Encoder</option>
+      <option value="forense">&#128373; Forense / OSINT+</option>
+      <option value="apk">&#129513; Analisador de APK</option>
+      <option value="payloads">&#129522; Payloads</option>
+      <option value="report">&#128203; Relatório</option>
+      <option value="utils">&#128295; Utils</option>
+    </select>
+  </header>
+
+  <main class="main">
+
+    <section class="view active" id="view-dorks">
+      <header><h2>&#128269; Google Dorks</h2>
+        <p>Gera queries de busca avançada categorizadas e links prontos para OSINT.</p></header>
+      <div class="controls">
+        <select id="dork-mode">
+          <option value="domain">Domínio (site:)</option>
+          <option value="term">Termo / número (OSINT)</option>
+        </select>
+        <input type="text" id="dork-domain" placeholder="exemplo.com" autocapitalize="none" autocorrect="off">
+        <select id="dork-engine">
+          <option value="google">Google</option>
+          <option value="bing">Bing</option>
+          <option value="duckduckgo">DuckDuckGo</option>
+        </select>
+        <button class="run" onclick="runDorks()">Gerar</button>
+      </div>
+      <div class="cats" id="dork-cats"></div>
+      <div class="output" id="dork-out"></div>
+    </section>
+
+    <section class="view" id="view-portscan">
+      <header><h2>&#128225; Port Scanner</h2>
+        <p>Scan TCP connect. Deixe portas em branco para usar as comuns.</p></header>
+      <div class="controls">
+        <input type="text" id="ps-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
+        <input type="text" id="ps-ports" placeholder="80,443 ou 1-1024 (opcional)" autocapitalize="none">
+        <button class="run" onclick="runPortscan()">Escanear</button>
+      </div>
+      <div class="output" id="ps-out"></div>
+    </section>
+
+    <section class="view" id="view-dns">
+      <header><h2>&#127760; DNS / WHOIS</h2><p>Registros DNS e consulta WHOIS do domínio.</p></header>
+      <div class="controls">
+        <input type="text" id="dns-domain" placeholder="exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runDns()">DNS</button>
+        <button class="run alt" onclick="runWhois()">WHOIS</button>
+        <button class="run" onclick="runAxfr()">AXFR</button>
+      </div>
+      <div class="output" id="dns-out"></div>
+    </section>
+
+    <section class="view" id="view-headers">
+      <header><h2>&#128220; HTTP Headers</h2>
+        <p>Headers de resposta, headers de segurança e fingerprint.</p></header>
+      <div class="controls">
+        <input type="text" id="hd-url" placeholder="https://exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runHeaders()">Analisar</button>
+      </div>
+      <div class="output" id="hd-out"></div>
+    </section>
+
+    <section class="view" id="view-subdomain">
+      <header><h2>&#127793; Subdomínios</h2><p>Brute-force DNS de subdomínios comuns.</p></header>
+      <div class="controls">
+        <input type="text" id="sub-domain" placeholder="exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runSubdomain()">Enumerar</button>
+      </div>
+      <div class="output" id="sub-out"></div>
+    </section>
+
+    <section class="view" id="view-dirscan">
+      <header><h2>&#128193; Directory Scan</h2><p>Descoberta de diretórios/arquivos. Envia requisições ao alvo.</p></header>
+      <div class="controls">
+        <input type="text" id="dir-url" placeholder="https://exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runDirscan()">Escanear</button>
+      </div>
+      <div class="output" id="dir-out"></div>
+    </section>
+
+    <section class="view" id="view-wifi">
+      <header><h2>&#128246; WiFi Recon / Auditoria</h2>
+        <p>Enumera redes próximas e avalia a postura de segurança de cada uma
+        (Aberta / WEP / WPA / WPS). Requer WiFi e localização ligados.</p></header>
+      <div class="controls">
+        <button class="run" onclick="runWifi()">Escanear redes</button>
+      </div>
+      <div class="msg info" style="font-size:12px;line-height:1.5">
+        &#8505; Reconhecimento passivo (só leitura). Ataques como deauth, captura de
+        handshake e brute-force de WPS exigem root + modo monitor e não são possíveis
+        em Android de fábrica.
+      </div>
+      <div class="output" id="wifi-out"></div>
+    </section>
+
+    <section class="view" id="view-wificrack">
+      <header><h2>&#128273; WiFi Crack (offline)</h2>
+        <p>Ataque de dicionário contra um handshake WPA/WPA2 <b>já capturado</b>
+        (formato hashcat 22000). O app não captura handshake — isso exige root +
+        modo monitor. Aqui você importa o que capturou em outro lugar.</p></header>
+
+      <div class="util-block">
+        <h3>Cracker de handshake</h3>
+        <div class="controls">
+          <textarea id="wc-hash" placeholder="Cole a linha 22000 (começa com WPA*01*... ou WPA*02*...)"></textarea>
+        </div>
+        <div class="controls">
+          <textarea id="wc-words" placeholder="Wordlist — uma senha por linha (8 a 63 caracteres)"></textarea>
+        </div>
+        <div class="controls">
+          <button class="run" onclick="runWpaCrack()">Crackear</button>
+        </div>
+        <div class="msg info" style="font-size:12px;line-height:1.5">
+          &#8505; A CPU do celular é lenta pro PBKDF2 do WPA2 (centenas a poucos
+          milhares de senhas/s). Use wordlists dirigidas, não a rockyou inteira.
+        </div>
+        <div class="output" id="wc-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Gerador de wordlist dirigida</h3>
+        <div class="controls">
+          <input type="text" id="gwl-words" placeholder="palavras-base: nome, apelido, cidade, empresa (vírgula)" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="genWordlist()">Gerar</button>
+        </div>
+        <div class="output" id="gwl-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Senhas WiFi padrão (referência)</h3>
+        <div class="controls">
+          <input type="text" id="wd-q" placeholder="fabricante/ISP (ex.: vivo, tp-link)" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="searchWifiDefaults()">Buscar</button>
+        </div>
+        <div class="output" id="wd-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-cve">
+      <header><h2>&#128737; Busca de CVE</h2>
+        <p>Pesquise vulnerabilidades por produto, sistema, protocolo, palavra-chave
+        ou CVE-ID. Fonte: NVD/NIST (requer internet).</p></header>
+      <div class="controls">
+        <input type="text" id="cve-q" placeholder="apache log4j, OpenSSH, SMB, CVE-2021-44228..." autocapitalize="none" autocorrect="off">
+        <label class="chip"><input type="checkbox" id="cve-exact"> frase exata</label>
+        <button class="run" onclick="runCve()">Buscar CVE</button>
+        <button class="run alt" onclick="runSearchsploit()">Exploits</button>
+      </div>
+      <div class="output" id="cve-out"></div>
+    </section>
+
+    <section class="view" id="view-osint">
+      <header><h2>&#128373; Coleta OSINT passiva</h2>
+        <p>Coleta passiva de um domínio: subdomínios (crt.sh), URLs históricas
+        (Wayback) e dados do IP (ASN, provedor, localização). Não toca no alvo.</p></header>
+      <div class="controls">
+        <input type="text" id="osint-domain" placeholder="exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runOsint()">Coletar</button>
+      </div>
+      <div class="output" id="osint-out"></div>
+    </section>
+
+    <section class="view" id="view-crawl">
+      <header><h2>&#128375; Crawler + Minerador de JS</h2>
+        <p>Varre uma página e coleta links, formulários, e-mails e arquivos JS;
+        minera os JS por endpoints de API e segredos vazados. Envia requisições ao alvo.</p></header>
+      <div class="controls">
+        <input type="text" id="crawl-url" placeholder="https://exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runCrawl()">Coletar</button>
+        <button class="run alt" onclick="runCewl()">CeWL (wordlist)</button>
+      </div>
+      <div class="output" id="crawl-out"></div>
+    </section>
+
+    <section class="view" id="view-lan">
+      <header><h2>&#128421; Descoberta da Rede Local</h2>
+        <p>Mapeia a rede WiFi em que o celular está: hosts vivos, portas abertas
+        e um palpite do tipo de dispositivo. A varredura pode levar 1–2 min.</p></header>
+      <div class="controls">
+        <button class="run" onclick="runLan()">Escanear rede</button>
+      </div>
+      <div class="output" id="lan-out"></div>
+    </section>
+
+    <section class="view" id="view-userhunt">
+      <header><h2>&#129535; Caça de Username</h2>
+        <p>Testa a existência de um @username em dezenas de plataformas e coleta
+        onde ele existe.</p></header>
+      <div class="controls">
+        <input type="text" id="uh-user" placeholder="usuario" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runUserhunt()">Buscar</button>
+      </div>
+      <div class="msg info" style="font-size:12px;line-height:1.5">
+        &#8505; Detecção por status HTTP 200 — pode dar falso-positivo em sites que
+        respondem 200 mesmo sem o perfil. Confirme abrindo o link.
+      </div>
+      <div class="output" id="uh-out"></div>
+    </section>
+
+    <section class="view" id="view-webtest">
+      <header><h2>&#129514; Testes Web ativos</h2>
+        <p>Rode checagens que produzem findings sobre uma URL/domínio: TLS/SSL,
+        subdomain takeover, CMS e misconfigurações. Envia requisições ao alvo.</p></header>
+      <div class="controls">
+        <input type="text" id="wt-url" placeholder="https://exemplo.com" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runTls()">TLS/SSL</button>
+        <button class="run alt" onclick="runTakeover()">Takeover</button>
+        <button class="run" onclick="runCms()">CMS</button>
+        <button class="run alt" onclick="runMisconfig()">Misconfig</button>
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runWhatweb()">WhatWeb</button>
+        <button class="run alt" onclick="runWaf()">WAF</button>
+        <button class="run" onclick="runNikto()">Nikto</button>
+        <button class="run alt" onclick="runWpscan()">WPScan</button>
+        <button class="run" onclick="runSslscan()">Ciphers</button>
+        <button class="run alt" onclick="runTlsversions()">Protocolos</button>
+      </div>
+      <div class="output" id="wt-out"></div>
+    </section>
+
+    <section class="view" id="view-repeater">
+      <header><h2>&#128257; HTTP Repeater</h2>
+        <p>Monte uma requisição HTTP custom e inspecione a resposta (mini-Burp).</p></header>
+      <div class="controls">
+        <select id="rp-method">
+          <option>GET</option><option>POST</option><option>PUT</option>
+          <option>DELETE</option><option>PATCH</option><option>HEAD</option><option>OPTIONS</option>
+        </select>
+        <input type="text" id="rp-url" placeholder="https://exemplo.com/api" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <textarea id="rp-headers" placeholder="Headers (um por linha)&#10;Authorization: Bearer xyz&#10;Content-Type: application/json"></textarea>
+      </div>
+      <div class="controls">
+        <textarea id="rp-body" placeholder="Corpo (para POST/PUT/PATCH)"></textarea>
+        <button class="run" onclick="runRepeater()">Enviar</button>
+      </div>
+      <div class="output" id="rp-out"></div>
+    </section>
+
+    <section class="view" id="view-netcat">
+      <header><h2>&#128268; Netcat</h2>
+        <p>Conecta num host:porta, envia dados crus e mostra a resposta.</p></header>
+      <div class="controls">
+        <input type="text" id="nc-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
+        <input type="number" id="nc-port" placeholder="porta" style="max-width:110px">
+      </div>
+      <div class="controls">
+        <textarea id="nc-data" placeholder="Dados a enviar (ex.: GET / HTTP/1.0)"></textarea>
+      </div>
+      <div class="controls">
+        <label class="chip"><input type="checkbox" id="nc-crlf" checked> anexar CRLF</label>
+        <button class="run" onclick="runNetcat()">Conectar</button>
+      </div>
+      <div class="output" id="nc-out"></div>
+    </section>
+
+    <section class="view" id="view-fuzzer">
+      <header><h2>&#127919; Fuzzer</h2>
+        <p>Fuzz de caminhos/parâmetros. Use <b>FUZZ</b> na URL como marcador (ou só
+        a URL base, que a wordlist vira caminho). Uma palavra por linha.</p></header>
+      <div class="controls">
+        <input type="text" id="fz-url" placeholder="https://exemplo.com/FUZZ" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <textarea id="fz-words" placeholder="admin&#10;backup&#10;config&#10;api&#10;.env"></textarea>
+        <button class="run" onclick="runFuzz()">Fuzzar</button>
+      </div>
+      <div class="output" id="fz-out"></div>
+    </section>
+
+    <section class="view" id="view-brute">
+      <header><h2>&#128272; Brute / SQLi / Hash</h2>
+        <p>Força bruta online, detecção de SQLi e quebra de hash. Envia tráfego ao
+        alvo — só use com autorização.</p></header>
+
+      <div class="util-block">
+        <h3>Brute force (hydra-lite)</h3>
+        <div class="controls">
+          <select id="br-type">
+            <option value="http-basic">HTTP Basic Auth</option>
+            <option value="http-form">HTTP Form (POST)</option>
+            <option value="ftp">FTP</option>
+          </select>
+          <input type="text" id="br-target" placeholder="URL ou host" autocapitalize="none" autocorrect="off">
+        </div>
+        <div class="controls">
+          <textarea id="br-users" placeholder="usuários (um por linha)"></textarea>
+          <textarea id="br-pass" placeholder="senhas (uma por linha)"></textarea>
+        </div>
+        <div class="controls" id="br-form-row" style="display:none">
+          <input type="text" id="br-body" placeholder="corpo POST: user=^USER^&pass=^PASS^" autocapitalize="none" autocorrect="off">
+          <input type="text" id="br-fail" placeholder="texto que indica FALHA de login (ex.: inválida)" autocapitalize="none">
+        </div>
+        <div class="controls">
+          <button class="run" onclick="runBrute()">Atacar</button>
+        </div>
+        <div class="output" id="br-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>XSS refletido (dalfox-lite)</h3>
+        <div class="controls">
+          <input type="text" id="xss-url" placeholder="https://alvo.com/busca?q=teste" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runXss()">Testar</button>
+        </div>
+        <div class="output" id="xss-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Command injection (commix-lite)</h3>
+        <div class="controls">
+          <input type="text" id="ci-url" placeholder="https://alvo.com/ping?host=1.1.1.1" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runCmdinject()">Testar</button>
+        </div>
+        <div class="output" id="ci-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>SQLi (sqlmap-lite)</h3>
+        <div class="controls">
+          <input type="text" id="sq-url" placeholder="https://alvo.com/pagina?id=1" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runSqli()">Testar</button>
+        </div>
+        <div class="output" id="sq-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Cracker de hash (john/hashcat-lite)</h3>
+        <div class="controls">
+          <input type="text" id="hc-hash" placeholder="hash (MD5/SHA1/SHA256/SHA512)" autocapitalize="none" autocorrect="off">
+          <select id="hc-type">
+            <option value="auto">auto</option>
+            <option value="md5">MD5</option>
+            <option value="sha1">SHA-1</option>
+            <option value="sha256">SHA-256</option>
+            <option value="sha512">SHA-512</option>
+          </select>
+        </div>
+        <div class="controls">
+          <textarea id="hc-words" placeholder="wordlist (uma senha por linha)"></textarea>
+          <button class="run" onclick="runHashcrack()">Crackear</button>
+        </div>
+        <div class="output" id="hc-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-apk">
+      <header><h2>&#129513; Analisador de APK</h2>
+        <p>Inspeciona apps instalados: permissões, componentes exportados, flags
+        (debuggable/backup), SDK. Estilo apktool/jadx.</p></header>
+      <div class="controls">
+        <input type="text" id="apk-q" placeholder="buscar app por nome ou pacote" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runApkList()">Listar</button>
+      </div>
+      <div class="output" id="apk-out"></div>
+    </section>
+
+    <section class="view" id="view-jwt">
+      <header><h2>&#127915; JWT / Encoder</h2>
+        <p>Decodifica e ataca tokens JWT, e converte dados (base64/hex/URL/ROT13).</p></header>
+
+      <div class="util-block">
+        <h3>jwt_tool</h3>
+        <div class="controls">
+          <textarea id="jwt-token" placeholder="cole o token JWT (eyJ...)"></textarea>
+        </div>
+        <div class="controls">
+          <button class="run" onclick="runJwtDecode()">Decodificar</button>
+          <button class="run alt" onclick="runJwtCrack()">Brute do segredo</button>
+        </div>
+        <div class="controls" id="jwt-wl-row">
+          <textarea id="jwt-words" placeholder="wordlist p/ HS256 (uma por linha)"></textarea>
+        </div>
+        <div class="output" id="jwt-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>CyberChef-lite (encoder/decoder)</h3>
+        <div class="controls">
+          <textarea id="enc-in" placeholder="texto de entrada"></textarea>
+        </div>
+        <div class="controls">
+          <select id="enc-op">
+            <option value="b64e">Base64 encode</option>
+            <option value="b64d">Base64 decode</option>
+            <option value="urle">URL encode</option>
+            <option value="urld">URL decode</option>
+            <option value="hexe">Hex encode</option>
+            <option value="hexd">Hex decode</option>
+            <option value="rot13">ROT13</option>
+            <option value="htmle">HTML entities encode</option>
+            <option value="htmld">HTML entities decode</option>
+            <option value="revs">Inverter string</option>
+          </select>
+          <button class="run" onclick="runEncoder()">Converter</button>
+        </div>
+        <div class="output" id="enc-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-forense">
+      <header><h2>&#128373; Forense / OSINT+</h2>
+        <p>Metadados de imagem, typosquatting e DNS reverso.</p></header>
+
+      <div class="util-block">
+        <h3>exiftool (metadados de imagem)</h3>
+        <div class="controls">
+          <button class="run" onclick="runExif()">Escolher imagem</button>
+        </div>
+        <div class="output" id="exif-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>dnstwist (typosquatting)</h3>
+        <div class="controls">
+          <input type="text" id="dt-domain" placeholder="exemplo.com" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runDnstwist()">Gerar &amp; resolver</button>
+        </div>
+        <div class="output" id="dt-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Reverse DNS sweep (PTR /24)</h3>
+        <div class="controls">
+          <input type="text" id="rv-range" placeholder="192.168.0 ou 8.8.8" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runRevdns()">Varrer</button>
+        </div>
+        <div class="output" id="rv-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-payloads">
+      <header><h2>&#129522; Payloads &amp; Helpers</h2>
+        <p>Ferramentas offline: reverse shell, JWT, credenciais padrão e cheat sheets.</p></header>
+
+      <div class="util-block">
+        <h3>Reverse Shell</h3>
+        <div class="controls">
+          <input type="text" id="rs-ip" placeholder="seu IP (LHOST)" autocapitalize="none" autocorrect="off">
+          <input type="number" id="rs-port" placeholder="porta" value="4444" style="max-width:110px">
+          <button class="run" onclick="genRevshell()">Gerar</button>
+        </div>
+        <div class="output" id="rs-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Analisador de JWT</h3>
+        <div class="controls">
+          <textarea id="jwt-input" placeholder="cole o token JWT (header.payload.signature)"></textarea>
+          <button class="run" onclick="analyzeJwt()">Analisar</button>
+        </div>
+        <div class="output" id="jwt-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Credenciais padrão</h3>
+        <div class="controls">
+          <input type="text" id="cred-q" placeholder="fabricante ou dispositivo (ex.: tp-link)" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="searchCreds()">Buscar</button>
+        </div>
+        <div class="output" id="cred-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Cheat sheets de payload</h3>
+        <div class="controls">
+          <select id="cheat-cat">
+            <option value="XSS">XSS</option>
+            <option value="SQLi">SQL Injection</option>
+            <option value="LFI">LFI / Path Traversal</option>
+            <option value="CMD">Command Injection</option>
+          </select>
+          <button class="run" onclick="showCheats()">Mostrar</button>
+        </div>
+        <div class="output" id="cheat-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-report">
+      <header><h2>&#128203; Relatório do Projeto</h2>
+        <p>Os resultados dos módulos são salvos aqui automaticamente. Exporte ou limpe.</p></header>
+      <div class="controls">
+        <button class="run" onclick="exportReport('json')">Exportar JSON</button>
+        <button class="run alt" onclick="exportReport('html')">Exportar HTML</button>
+        <button class="run" style="background:var(--danger)" onclick="clearReport()">Limpar</button>
+      </div>
+      <div class="output" id="report-out"></div>
+    </section>
+
+    <section class="view" id="view-utils">
+      <header><h2>&#128295; Utilidades</h2><p>Encoders, hashes, identificação e gerador de senhas.</p></header>
+
+      <div class="util-block">
+        <h3>Encode / Decode</h3>
+        <div class="controls"><textarea id="u-text" placeholder="texto..."></textarea></div>
+        <div class="controls">
+          <select id="u-method">
+            <option value="base64">Base64</option>
+            <option value="url">URL</option>
+            <option value="hex">Hex</option>
+            <option value="html">HTML</option>
+          </select>
+          <button class="run" onclick="runEncode('encode')">Encode</button>
+          <button class="run alt" onclick="runEncode('decode')">Decode</button>
+        </div>
+        <div class="output" id="u-enc-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Hashes</h3>
+        <div class="controls">
+          <input type="text" id="u-hash-text" placeholder="texto para gerar hashes">
+          <button class="run" onclick="runHashes()">Gerar</button>
+        </div>
+        <div class="output" id="u-hash-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Identificar Hash</h3>
+        <div class="controls">
+          <input type="text" id="u-id-hash" placeholder="cole um hash" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runIdentify()">Identificar</button>
+        </div>
+        <div class="output" id="u-id-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Gerador de Senhas</h3>
+        <div class="controls">
+          <input type="number" id="u-pw-len" value="16" min="4" max="128" style="max-width:90px">
+          <label class="chip"><input type="checkbox" id="u-pw-upper" checked> A-Z</label>
+          <label class="chip"><input type="checkbox" id="u-pw-digits" checked> 0-9</label>
+          <label class="chip"><input type="checkbox" id="u-pw-symbols" checked> símbolos</label>
+          <button class="run" onclick="runPassword()">Gerar</button>
+        </div>
+        <div class="output" id="u-pw-out"></div>
+      </div>
+    </section>
+
+    <div class="warn">
+      &#9888; Uso autorizado somente. Teste apenas alvos que você possui ou tem
+      permissão escrita para avaliar. Lei 12.737/2012 e 14.155/2021.
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
