@@ -415,6 +415,23 @@ async function runWhois() {
   if (!r.ok) return error(out, r.error);
   out.innerHTML = `<div class="msg info">Servidor: ${escapeHtml(r.data.server)}</div><pre class="raw">${escapeHtml(r.data.raw)}</pre>`;
 }
+async function runSpf() {
+  const out = document.getElementById("dns-out");
+  const domain = document.getElementById("dns-domain").value.trim();
+  if (!domain) return error(out, "Informe um domínio.");
+  loading(out);
+  const r = await nativeCall("spf", { domain });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("SPF/DKIM/DMARC", domain, d);
+  let html = `<div class="card"><h4>SPF</h4>${d.spf.length ? d.spf.map(s => `<div class="kv">${escapeHtml(s)}</div>`).join("") : '<div class="kv"><span class="badge bad">ausente</span></div>'}</div>`;
+  html += `<div class="card"><h4>DMARC</h4>${d.dmarc.length ? d.dmarc.map(s => `<div class="kv">${escapeHtml(s)}</div>`).join("") : '<div class="kv"><span class="badge bad">ausente</span></div>'}</div>`;
+  html += `<div class="card"><h4>DKIM (seletores comuns)</h4>${d.dkim_selectors.length ? d.dkim_selectors.map(s => `<div class="kv"><b>${escapeHtml(s.selector)}:</b> ${escapeHtml(s.record)}</div>`).join("") : '<div class="kv"><span class="badge">nenhum encontrado</span></div>'}</div>`;
+  if (d.findings.length) {
+    html += `<div class="card"><h4>Observações</h4>${d.findings.map(f => `<div class="kv"><span class="badge warn">atenção</span> ${escapeHtml(f)}</div>`).join("")}</div>`;
+  }
+  out.innerHTML = html;
+}
 
 // ============================================================ Headers
 async function runHeaders() {
@@ -426,7 +443,10 @@ async function runHeaders() {
   if (!r.ok) return error(out, r.error);
   const d = r.data;
   addFinding("HTTP Headers", url, d);
-  let html = `<div class="card"><div class="kv"><b>URL final:</b> ${escapeHtml(d.final_url)}<br><b>Status:</b> ${d.status_code}</div></div>`;
+  const gradeCls = d.grade === "A" ? "ok" : (d.grade === "B" || d.grade === "C") ? "warn" : "bad";
+  let html = `<div class="card"><div class="kv"><b>URL final:</b> ${escapeHtml(d.final_url)}<br><b>Status:</b> ${d.status_code}</div>
+    <div class="kv"><span class="badge ${gradeCls}">Nota ${escapeHtml(d.grade)} (${d.score}/100)</span>
+    ${d.clickjack_vulnerable ? '<span class="badge bad">vulnerável a clickjacking</span>' : '<span class="badge ok">protegido contra clickjacking</span>'}</div></div>`;
   if (Object.keys(d.technologies).length) {
     html += `<div class="card"><h4>Tecnologias</h4>`;
     for (const [k, v] of Object.entries(d.technologies)) html += `<div class="kv"><b>${escapeHtml(k)}:</b> ${escapeHtml(v)}</div>`;
@@ -512,6 +532,57 @@ async function runWifi() {
       <div class="kv"><b>Sinal:</b> ${n.rssi} dBm (${n.quality}%) &nbsp; <b>Canal:</b> ${n.channel} &nbsp; <b>Banda:</b> ${escapeHtml(n.band)}</div>
     </div>`;
   }
+  out.innerHTML = html;
+}
+
+// ============================================================ Bluetooth Recon
+async function runBle() {
+  const out = document.getElementById("ble-out");
+  const seconds = parseInt(document.getElementById("ble-seconds").value) || 8;
+  loading(out);
+  const r = await nativeCall("blescan", { seconds });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Bluetooth Recon", `${d.count} dispositivos`, d);
+  if (!d.devices.length) return out.innerHTML = '<div class="msg info">Nenhum dispositivo BLE anunciando por perto.</div>';
+  let html = `<div class="card"><div class="kv"><b>Dispositivos:</b> ${d.count}</div></div>`;
+  for (const dev of d.devices) {
+    html += `<div class="card">
+      <div class="kv" style="display:flex;justify-content:space-between;align-items:center">
+        <b style="color:var(--text)">${escapeHtml(dev.name)}</b>
+        <span class="badge ${dev.rssi > -70 ? "ok" : "warn"}">${dev.rssi} dBm</span>
+      </div>
+      <div class="kv copyable" onclick='copy(${JSON.stringify(dev.address)})'><b>Endereço:</b> ${escapeHtml(dev.address)}</div>
+      <div class="kv">${dev.connectable ? '<span class="badge">conectável</span>' : '<span class="badge">não-conectável</span>'}</div>
+    </div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ Monitor de Tráfego (VPN/DNS)
+async function runVpnStart() {
+  const out = document.getElementById("vpn-out");
+  loading(out);
+  const r = await nativeCall("vpnstart", {});
+  if (!r.ok) return error(out, r.error);
+  out.innerHTML = '<div class="msg info">Monitor iniciado. Use "Atualizar lista" para ver as consultas DNS observadas.</div>';
+}
+async function runVpnStop() {
+  const out = document.getElementById("vpn-out");
+  await nativeCall("vpnstop", {});
+  out.innerHTML = '<div class="msg info">Monitor parado.</div>';
+}
+async function runVpnRefresh() {
+  const out = document.getElementById("vpn-out");
+  loading(out);
+  const r = await nativeCall("vpnlog", {});
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  let html = `<div class="card"><div class="kv"><span class="badge ${d.running ? "ok" : "warn"}">${d.running ? "monitor ativo" : "monitor parado"}</span></div></div>`;
+  if (!d.log.length) return out.innerHTML = html + '<div class="msg info">Nenhuma consulta DNS registrada ainda.</div>';
+  html += "<table><thead><tr><th>Hora</th><th>Domínio</th><th>Tipo</th></tr></thead><tbody>";
+  for (const e of d.log) html += `<tr><td>${escapeHtml(e.time)}</td><td>${escapeHtml(e.domain)}</td><td>${escapeHtml(e.type)}</td></tr>`;
+  html += "</tbody></table>";
   out.innerHTML = html;
 }
 
@@ -794,6 +865,83 @@ async function runMisconfig() {
     const cls = f.severity === "alto" ? "bad" : f.severity === "medio" ? "warn" : "ok";
     html += `<div class="card"><div class="kv"><span class="badge ${cls}">${escapeHtml(f.severity)}</span> <b>${escapeHtml(f.issue)}</b></div>
       <div class="kv" style="color:var(--muted)">${escapeHtml(f.detail)}</div></div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ Arquivos expostos
+async function runExposed() {
+  const out = document.getElementById("wt-out");
+  const url = wtUrl(); if (!url) return error(out, "Informe uma URL.");
+  loading(out);
+  const r = await nativeCall("exposed", { url });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Arquivos Expostos", d.base, d);
+  if (!d.found.length) return out.innerHTML = `<div class="msg info">Nenhum dos ${d.tested} arquivos sensíveis testados ficou exposto.</div>`;
+  let html = `<div class="msg warn">${d.found.length} de ${d.tested} caminhos sensíveis respondem 200 — confira manualmente.</div>`;
+  for (const f of d.found) {
+    html += `<div class="card"><div class="kv"><span class="badge bad">exposto</span> <b class="copyable" onclick='copy(${JSON.stringify(f.url)})'>${escapeHtml(f.path)}</b> (${f.size} bytes)</div>`;
+    if (f.preview) html += `<pre class="raw">${escapeHtml(f.preview)}</pre>`;
+    html += `</div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ Open Redirect
+async function runRedirect() {
+  const out = document.getElementById("wt-out");
+  const url = wtUrl(); if (!url) return error(out, "Informe uma URL.");
+  loading(out);
+  const r = await nativeCall("redirect", { url });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Open Redirect", d.url, d);
+  let html = `<div class="card"><div class="kv"><b>Parâmetros testados:</b> ${d.tested_params.map(escapeHtml).join(", ") || "nenhum (sem query string — testados nomes comuns)"}</div></div>`;
+  if (!d.findings.length) return out.innerHTML = html + '<div class="msg info">Nenhum redirecionamento aberto encontrado.</div>';
+  for (const f of d.findings) {
+    html += `<div class="card"><div class="kv"><span class="badge bad">vulnerável</span> parâmetro <b>${escapeHtml(f.param)}</b></div>
+      <div class="kv">Payload: ${escapeHtml(f.payload)}</div>
+      <div class="kv">Status ${f.status} → Location: ${escapeHtml(f.location)}</div></div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ GraphQL Introspection
+async function runGraphql() {
+  const out = document.getElementById("wt-out");
+  const url = wtUrl(); if (!url) return error(out, "Informe uma URL.");
+  loading(out);
+  const r = await nativeCall("graphql", { url });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("GraphQL", url, d);
+  if (!d.results.length) return out.innerHTML = `<div class="msg info">Nenhum endpoint GraphQL respondeu (testados ${d.tested} caminhos comuns).</div>`;
+  let html = "";
+  for (const res of d.results) {
+    const cls = res.introspection_enabled ? "bad" : "warn";
+    html += `<div class="card"><div class="kv"><span class="badge ${cls}">${res.introspection_enabled ? "introspecção ativa" : "endpoint encontrado"}</span> <b>${escapeHtml(res.url)}</b></div>
+      <div class="kv"><b>Status:</b> ${res.status} &nbsp; <b>Tipos encontrados:</b> ${res.type_count}</div>
+      <pre class="raw">${escapeHtml(res.preview)}</pre></div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ SSRF Cloud Metadata
+async function runSsrfCloud() {
+  const out = document.getElementById("wt-out");
+  const url = wtUrl(); if (!url) return error(out, "Informe uma URL com parâmetro (ex.: ?url=).");
+  loading(out);
+  const r = await nativeCall("ssrfcloud", { url });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("SSRF Cloud Metadata", d.url, d);
+  let html = `<div class="card"><div class="kv"><b>Parâmetros testados:</b> ${d.params.map(escapeHtml).join(", ") || "-"}</div></div>`;
+  if (!d.findings.length) return out.innerHTML = html + '<div class="msg info">Nenhuma resposta compatível com metadata de nuvem.</div>';
+  for (const f of d.findings) {
+    html += `<div class="card"><div class="kv"><span class="badge bad">SSRF confirmado</span> parâmetro <b>${escapeHtml(f.param)}</b> → ${escapeHtml(f.cloud)}</div>
+      <div class="kv">Payload: ${escapeHtml(f.payload)}</div>
+      <pre class="raw">${escapeHtml(f.preview)}</pre></div>`;
   }
   out.innerHTML = html;
 }

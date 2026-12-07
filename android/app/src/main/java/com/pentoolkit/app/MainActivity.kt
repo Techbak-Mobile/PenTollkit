@@ -2,7 +2,9 @@ package com.pentoolkit.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.webkit.WebView
@@ -23,6 +25,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var exifCallId: String? = null
+    private var vpnCallId: String? = null
 
     // Seletor de imagem (SAF) para o exiftool-lite. Registrado antes do onResume.
     private val exifPicker =
@@ -32,6 +35,19 @@ class MainActivity : AppCompatActivity() {
             val json = if (uri == null) "{\"ok\":false,\"error\":\"Seleção cancelada.\"}"
             else readExifJson(uri)
             resolveJs(cid, json)
+        }
+
+    // Dialogo de consentimento de VPN (obrigatorio pelo Android para o monitor de DNS).
+    private val vpnPermission =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val cid = vpnCallId ?: return@registerForActivityResult
+            vpnCallId = null
+            if (result.resultCode == RESULT_OK) {
+                startForegroundService(Intent(this, DnsMonitorVpnService::class.java))
+                resolveJs(cid, "{\"ok\":true,\"data\":{\"started\":true}}")
+            } else {
+                resolveJs(cid, "{\"ok\":false,\"error\":\"Permissão de VPN negada pelo usuário.\"}")
+            }
         }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -68,6 +84,19 @@ class MainActivity : AppCompatActivity() {
         ) {
             needed.add(Manifest.permission.NEARBY_WIFI_DEVICES)
         }
+        // Bluetooth Recon (API 31+) e notificacao do monitor de DNS (API 33+).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
         if (needed.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, needed.toTypedArray(), REQ_WIFI)
         }
@@ -81,6 +110,24 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             exifCallId = null
             resolveJs(callId, "{\"ok\":false,\"error\":\"Sem app de arquivos disponível.\"}")
+        }
+    }
+
+    /** Chamado pela ponte nativa: pede o consentimento de VPN e, se concedido, inicia o monitor de DNS. */
+    fun requestVpnPermission(callId: String) {
+        val intent = VpnService.prepare(this)
+        if (intent == null) {
+            // Ja autorizado anteriormente.
+            startForegroundService(Intent(this, DnsMonitorVpnService::class.java))
+            resolveJs(callId, "{\"ok\":true,\"data\":{\"started\":true}}")
+        } else {
+            vpnCallId = callId
+            try {
+                vpnPermission.launch(intent)
+            } catch (e: Exception) {
+                vpnCallId = null
+                resolveJs(callId, "{\"ok\":false,\"error\":\"Não foi possível abrir o diálogo de VPN.\"}")
+            }
         }
     }
 

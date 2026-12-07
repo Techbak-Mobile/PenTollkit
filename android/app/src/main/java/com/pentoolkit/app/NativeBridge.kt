@@ -109,6 +109,25 @@ class NativeBridge(private val webView: WebView) {
     // ---------------------------------------------------------------- Dispatcher
     @JavascriptInterface
     fun call(action: String, paramsJson: String, callId: String) {
+        // VPN precisa de diálogo de consentimento na Activity (UI thread) antes de
+        // responder; os dois casos abaixo resolvem a promise fora do fluxo padrão.
+        if (action == "vpnstart") {
+            val activity = webView.context as? MainActivity
+            if (activity == null) {
+                resolve(callId, JSONObject().put("ok", false).put("error", "Contexto invalido.").toString())
+            } else {
+                webView.post { activity.requestVpnPermission(callId) }
+            }
+            return
+        }
+        if (action == "vpnstop") {
+            pool.execute {
+                val ctx = webView.context.applicationContext
+                ctx.stopService(android.content.Intent(ctx, DnsMonitorVpnService::class.java))
+                resolve(callId, JSONObject().put("ok", true).put("data", JSONObject()).toString())
+            }
+            return
+        }
         pool.execute {
             val response = JSONObject()
             try {
@@ -154,6 +173,13 @@ class NativeBridge(private val webView: WebView) {
                     "dnstwist" -> dnsTwist(p)
                     "revdns" -> revDns(p)
                     "tlsversions" -> tlsVersions(p)
+                    "exposed" -> exposed(p)
+                    "redirect" -> redirectTest(p)
+                    "graphql" -> graphqlProbe(p)
+                    "spf" -> spfCheck(p)
+                    "ssrfcloud" -> ssrfCloud(p)
+                    "blescan" -> bleScan(p)
+                    "vpnlog" -> vpnLog()
                     else -> throw IllegalArgumentException("Acao desconhecida: $action")
                 }
                 response.put("ok", true)
@@ -318,6 +344,14 @@ class NativeBridge(private val webView: WebView) {
         }
         conn.disconnect()
 
+        var score = 0
+        for ((h, w) in headerWeights) if (present.has(h)) score += w
+        val grade = when {
+            score >= 90 -> "A"; score >= 75 -> "B"; score >= 50 -> "C"; score >= 25 -> "D"; else -> "F"
+        }
+        val cspValue = present.optString("Content-Security-Policy", "")
+        val clickjackVuln = !present.has("X-Frame-Options") && !cspValue.contains("frame-ancestors", true)
+
         return JSONObject().apply {
             put("final_url", finalUrl)
             put("status_code", status)
@@ -325,8 +359,22 @@ class NativeBridge(private val webView: WebView) {
             put("security_present", present)
             put("security_missing", missing)
             put("technologies", tech)
+            put("score", score)
+            put("grade", grade)
+            put("clickjack_vulnerable", clickjackVuln)
         }
     }
+
+    // Pesos usados para a nota (A-F) de Security Headers; soma maxima = 100.
+    private val headerWeights = linkedMapOf(
+        "Content-Security-Policy" to 25,
+        "Strict-Transport-Security" to 15,
+        "X-Frame-Options" to 15,
+        "Permissions-Policy" to 15,
+        "X-Content-Type-Options" to 10,
+        "Referrer-Policy" to 10,
+        "X-XSS-Protection" to 10
+    )
 
     // ----------------------------------------------------------------- Subdomain
     private fun subdomain(p: JSONObject): JSONObject {
@@ -2112,6 +2160,292 @@ class NativeBridge(private val webView: WebView) {
             }
         }
         return JSONObject().apply { put("host", host); put("supported", supported); put("weak", weak) }
+    }
+
+    // ==================================================== Pacote Kali (parte 3)
+
+    // -------------------------------------------------------- Exposed Files/Secrets
+    private val exposedPaths = listOf(
+        ".git/HEAD", ".git/config", ".git/index", ".gitignore",
+        ".env", ".env.local", ".env.production", ".env.backup", ".env.example",
+        ".aws/credentials", ".ssh/id_rsa", ".htpasswd",
+        "docker-compose.yml", "docker-compose.yaml", "Dockerfile",
+        "composer.json", "composer.lock", "package.json", "package-lock.json",
+        "yarn.lock", ".npmrc", "config.yml", "config.yaml", "settings.py",
+        "wp-config.php.bak", "wp-config.php~", "wp-config.php.save",
+        "database.sql", "dump.sql", "db.sql.gz", "backup.zip", "backup.tar.gz",
+        "site.zip", "www.zip", ".DS_Store", ".vscode/sftp.json",
+        ".idea/workspace.xml", "server.key", "privatekey.pem", "id_rsa",
+        "credentials.json", ".git/logs/HEAD", "storage/logs/laravel.log"
+    )
+
+    private fun exposed(p: JSONObject): JSONObject {
+        var base = p.optString("url").trim()
+        if (base.isEmpty()) throw IllegalArgumentException("URL base nao informada.")
+        if (!base.startsWith("http://") && !base.startsWith("https://")) base = "https://$base"
+        val root = base.trimEnd('/')
+        val found = JSONArray()
+        val results = exposedPaths.map { path ->
+            pool.submit<JSONObject?> { probeExposed(root, path) }
+        }.mapNotNull { it.get() }.sortedBy { it.getString("path") }
+        results.forEach { found.put(it) }
+        return JSONObject().apply { put("base", root); put("found", found); put("tested", exposedPaths.size) }
+    }
+
+    private fun probeExposed(root: String, path: String): JSONObject? {
+        return try {
+            val url = "$root/${path.trimStart('/')}"
+            val conn = openConn(url)
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (PenToolkit)")
+            val status = conn.responseCode
+            if (status != 200) {
+                conn.disconnect(); return null
+            }
+            val body = try { conn.inputStream.readBytes().take(4000).toByteArray().toString(Charsets.UTF_8) } catch (_: Exception) { "" }
+            conn.disconnect()
+            JSONObject().apply {
+                put("path", path); put("url", url); put("status", status)
+                put("size", body.length); put("preview", body.take(300))
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ------------------------------------------------------------- Open Redirect
+    private val redirectParams = listOf(
+        "url", "next", "redirect", "redirect_uri", "return", "returnUrl",
+        "return_to", "dest", "destination", "continue", "target", "go", "out", "link", "u", "r"
+    )
+    private val redirectPayloads = listOf(
+        "https://pentoolkit-oob.invalid/", "//pentoolkit-oob.invalid/",
+        "https://evil.example.com", "/\\evil.example.com"
+    )
+
+    private fun redirectTest(p: JSONObject): JSONObject {
+        val base = normalizeUrl(p.optString("url"))
+        val hasQuery = base.contains("?")
+        val rootUrl = base.substringBefore("?")
+        val query = if (hasQuery) base.substringAfter("?") else ""
+        val paramsToTest = if (hasQuery)
+            query.split("&").map { it.substringBefore("=") }.filter { it.isNotEmpty() }.distinct()
+        else redirectParams
+        val findings = JSONArray()
+        for (param in paramsToTest) {
+            for (payload in redirectPayloads) {
+                try {
+                    val newQuery = if (hasQuery) {
+                        query.split("&").joinToString("&") {
+                            val k = it.substringBefore("=")
+                            if (k == param) "$k=" + java.net.URLEncoder.encode(payload, "UTF-8") else it
+                        }
+                    } else {
+                        "$param=" + java.net.URLEncoder.encode(payload, "UTF-8")
+                    }
+                    val conn = openConn("$rootUrl?$newQuery")
+                    conn.requestMethod = "GET"
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 8000; conn.readTimeout = 8000
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (PenToolkit)")
+                    val code = conn.responseCode
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (code in 300..399 && location != null &&
+                        (location.contains("pentoolkit-oob.invalid") || location.contains("evil.example.com"))
+                    ) {
+                        findings.put(JSONObject().apply {
+                            put("param", param); put("payload", payload); put("status", code); put("location", location)
+                        })
+                        break
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val tested = JSONArray(); paramsToTest.forEach { tested.put(it) }
+        return JSONObject().apply { put("url", base); put("tested_params", tested); put("findings", findings) }
+    }
+
+    // ----------------------------------------------------- GraphQL Introspection
+    private fun graphqlProbe(p: JSONObject): JSONObject {
+        var base = p.optString("url").trim()
+        if (base.isEmpty()) throw IllegalArgumentException("URL nao informada.")
+        if (!base.startsWith("http://") && !base.startsWith("https://")) base = "https://$base"
+        val root = base.trimEnd('/')
+        val candidates = linkedSetOf(root)
+        if (!root.endsWith("graphql", true)) {
+            candidates.add("$root/graphql"); candidates.add("$root/api/graphql"); candidates.add("$root/v1/graphql")
+        }
+        val introspectionQuery =
+            "{\"query\":\"query IntrospectionQuery { __schema { queryType { name } mutationType { name } types { name kind } } }\"}"
+        val results = JSONArray()
+        for (url in candidates) {
+            try {
+                val conn = openConn(url)
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 10000; conn.readTimeout = 10000
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (PenToolkit)")
+                conn.doOutput = true
+                conn.outputStream.use { it.write(introspectionQuery.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val body = try { stream.readBytes().toString(Charsets.UTF_8) } catch (_: Exception) { "" }
+                conn.disconnect()
+                val enabled = body.contains("__schema") && body.contains("queryType")
+                if (code == 200 && (enabled || body.contains("\"data\""))) {
+                    val typeCount = Regex("\"kind\"\\s*:\\s*\"[A-Z]+\"").findAll(body).count()
+                    results.put(JSONObject().apply {
+                        put("url", url); put("status", code)
+                        put("introspection_enabled", enabled); put("type_count", typeCount)
+                        put("preview", body.take(500))
+                    })
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return JSONObject().apply { put("tested", candidates.size); put("results", results) }
+    }
+
+    // ---------------------------------------------------------- SPF/DKIM/DMARC
+    private fun spfCheck(p: JSONObject): JSONObject {
+        val domain = cleanDomain(p.optString("domain"))
+        fun txt(name: String): List<String> = try {
+            (Lookup(name, Type.TXT).run() ?: arrayOf()).map { it.rdataToString().trim('"') }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val spfRecords = txt(domain).filter { it.startsWith("v=spf1", true) }
+        val dmarcRecords = txt("_dmarc.$domain").filter { it.startsWith("v=DMARC1", true) }
+        val commonSelectors = listOf(
+            "default", "google", "selector1", "selector2", "k1", "dkim", "mail", "smtp", "s1", "s2"
+        )
+        val dkimFound = JSONArray()
+        for (sel in commonSelectors) {
+            val recs = txt("$sel._domainkey.$domain")
+            if (recs.isNotEmpty()) dkimFound.put(JSONObject().apply { put("selector", sel); put("record", recs.joinToString(" ")) })
+        }
+        val findings = JSONArray()
+        when {
+            spfRecords.isEmpty() -> findings.put("Sem registro SPF: e-mails podem ser falsificados em nome deste dominio.")
+            spfRecords.any { it.contains("+all") } -> findings.put("SPF com '+all': permite qualquer servidor enviar como este dominio (critico).")
+            spfRecords.none { it.contains("-all") || it.contains("~all") } -> findings.put("SPF sem mecanismo 'all' restritivo (-all/~all).")
+        }
+        when {
+            dmarcRecords.isEmpty() -> findings.put("Sem registro DMARC: nenhuma politica de quarentena/rejeicao contra spoofing.")
+            dmarcRecords.any { it.contains("p=none", true) } -> findings.put("DMARC em modo 'p=none': apenas monitora, nao bloqueia spoofing.")
+        }
+        if (dkimFound.length() == 0) findings.put("Nenhum seletor DKIM comum encontrado (o dominio pode usar um seletor nao padrao).")
+        val spfArr = JSONArray(); spfRecords.forEach { spfArr.put(it) }
+        val dmarcArr = JSONArray(); dmarcRecords.forEach { dmarcArr.put(it) }
+        return JSONObject().apply {
+            put("domain", domain); put("spf", spfArr); put("dmarc", dmarcArr)
+            put("dkim_selectors", dkimFound); put("findings", findings)
+        }
+    }
+
+    // ----------------------------------------------------- Cloud Metadata SSRF
+    private val metadataPayloads = linkedMapOf(
+        "AWS/OpenStack" to "http://169.254.169.254/latest/meta-data/",
+        "GCP" to "http://169.254.169.254/computeMetadata/v1/",
+        "Azure" to "http://169.254.169.254/metadata/instance?api-version=2021-02-01",
+        "Alibaba Cloud" to "http://100.100.100.200/latest/meta-data/",
+        "DigitalOcean" to "http://169.254.169.254/metadata/v1/"
+    )
+    private val metadataHints = listOf(
+        "ami-id", "instance-id", "computeMetadata", "compute/metadata",
+        "ExpirationDate", "AccessKeyId", "instance/network-interfaces"
+    )
+
+    private fun ssrfCloud(p: JSONObject): JSONObject {
+        val url = normalizeUrl(p.optString("url"))
+        if (!url.contains("=")) throw IllegalArgumentException("A URL precisa ter um parametro que aceite URL (ex.: ?url=).")
+        val base = url.substringBefore("?")
+        val query = url.substringAfter("?")
+        val params = query.split("&").map { it.substringBefore("=") }.filter { it.isNotEmpty() }.distinct()
+        val findings = JSONArray()
+        for (param in params) {
+            for ((cloud, payload) in metadataPayloads) {
+                try {
+                    val newQuery = query.split("&").joinToString("&") {
+                        val k = it.substringBefore("=")
+                        if (k == param) "$k=" + java.net.URLEncoder.encode(payload, "UTF-8") else it
+                    }
+                    val (code, _, body) = httpFull("$base?$newQuery", "GET", 8000)
+                    if (code == 200 && metadataHints.any { body.contains(it, true) }) {
+                        findings.put(JSONObject().apply {
+                            put("param", param); put("cloud", cloud); put("payload", payload); put("preview", body.take(300))
+                        })
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val ps = JSONArray(); params.forEach { ps.put(it) }
+        return JSONObject().apply { put("url", url); put("params", ps); put("findings", findings) }
+    }
+
+    // -------------------------------------------------------- Bluetooth LE Recon
+    private fun bleScan(p: JSONObject): JSONObject {
+        val ctx = webView.context.applicationContext
+        val durationMs = p.optInt("seconds", 8).coerceIn(3, 20) * 1000L
+
+        val permOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!permOk) throw IllegalStateException("Permissao de Bluetooth/localizacao negada. Conceda nas configuracoes do app.")
+
+        val btManager = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+            ?: throw IllegalStateException("Bluetooth indisponivel neste dispositivo.")
+        val adapter = btManager.adapter ?: throw IllegalStateException("Este dispositivo nao possui Bluetooth.")
+        if (!adapter.isEnabled) throw IllegalStateException("Bluetooth desligado. Ative o Bluetooth e tente de novo.")
+        val scanner = adapter.bluetoothLeScanner ?: throw IllegalStateException("BLE scanner indisponivel agora (tente de novo).")
+
+        val found = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val callback = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: android.bluetooth.le.ScanResult) {
+                try {
+                    val addr = result.device?.address ?: return
+                    val name = try { result.device?.name } catch (_: SecurityException) { null }
+                        ?: result.scanRecord?.deviceName ?: "<desconhecido>"
+                    found[addr] = JSONObject().apply {
+                        put("address", addr); put("name", name); put("rssi", result.rssi)
+                        put("connectable", if (Build.VERSION.SDK_INT >= 26) result.isConnectable else true)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            override fun onScanFailed(errorCode: Int) {
+                latch.countDown()
+            }
+        }
+        try {
+            scanner.startScan(callback)
+        } catch (e: SecurityException) {
+            throw IllegalStateException("Sem permissao para iniciar scan BLE: ${e.message}")
+        }
+        latch.await(durationMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        try { scanner.stopScan(callback) } catch (_: Exception) {
+        }
+
+        val arr = JSONArray()
+        found.values.sortedByDescending { it.getInt("rssi") }.forEach { arr.put(it) }
+        return JSONObject().apply { put("count", arr.length()); put("devices", arr) }
+    }
+
+    // ---------------------------------------------------------- Traffic Monitor
+    private fun vpnLog(): JSONObject {
+        return JSONObject().apply {
+            put("running", DnsMonitorVpnService.isRunning)
+            put("log", DnsMonitorVpnService.snapshot())
+        }
     }
 
     // -------------------------------------------------------------------- Helpers

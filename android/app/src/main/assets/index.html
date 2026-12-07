@@ -23,6 +23,8 @@
       <option value="dirscan">&#128193; Directory Scan</option>
       <option value="wifi">&#128246; WiFi Recon</option>
       <option value="wificrack">&#128273; WiFi Crack</option>
+      <option value="ble">&#128309; Bluetooth Recon</option>
+      <option value="vpnmonitor">&#128225; Monitor de Tráfego</option>
       <option value="cve">&#128737; CVE Search</option>
       <option value="osint">&#128373; Coleta OSINT</option>
       <option value="crawl">&#128375; Crawler + JS</option>
@@ -82,13 +84,14 @@
         <button class="run" onclick="runDns()">DNS</button>
         <button class="run alt" onclick="runWhois()">WHOIS</button>
         <button class="run" onclick="runAxfr()">AXFR</button>
+        <button class="run alt" onclick="runSpf()">SPF/DKIM/DMARC</button>
       </div>
       <div class="output" id="dns-out"></div>
     </section>
 
     <section class="view" id="view-headers">
       <header><h2>&#128220; HTTP Headers</h2>
-        <p>Headers de resposta, headers de segurança e fingerprint.</p></header>
+        <p>Headers de resposta, headers de segurança (com nota A-F) e fingerprint.</p></header>
       <div class="controls">
         <input type="text" id="hd-url" placeholder="https://exemplo.com" autocapitalize="none" autocorrect="off">
         <button class="run" onclick="runHeaders()">Analisar</button>
@@ -172,6 +175,41 @@
       </div>
     </section>
 
+    <section class="view" id="view-ble">
+      <header><h2>&#128309; Bluetooth Recon</h2>
+        <p>Varredura passiva de dispositivos Bluetooth Low Energy próximos
+        (endereço, nome quando anunciado, força do sinal). Requer Bluetooth
+        ligado e, em alguns aparelhos, localização.</p></header>
+      <div class="controls">
+        <input type="number" id="ble-seconds" value="8" min="3" max="20" style="max-width:90px">
+        <button class="run" onclick="runBle()">Escanear (seg.)</button>
+      </div>
+      <div class="msg info" style="font-size:12px;line-height:1.5">
+        &#8505; Reconhecimento passivo (só leitura). Sem root não é possível
+        conectar a tudo que anuncia ou burlar pareamento.
+      </div>
+      <div class="output" id="ble-out"></div>
+    </section>
+
+    <section class="view" id="view-vpnmonitor">
+      <header><h2>&#128225; Monitor de Tráfego (DNS)</h2>
+        <p>Cria uma VPN local no próprio aparelho (sem root) e mostra, em tempo
+        real, quais domínios estão sendo consultados via DNS — útil para
+        detectar trackers, chamadas de fundo de apps ou C2. Só intercepta DNS;
+        o resto da navegação continua normal. O Android vai pedir
+        confirmação de VPN na primeira vez.</p></header>
+      <div class="controls">
+        <button class="run" onclick="runVpnStart()">Iniciar monitor</button>
+        <button class="run alt" onclick="runVpnStop()">Parar</button>
+        <button class="run" onclick="runVpnRefresh()">Atualizar lista</button>
+      </div>
+      <div class="msg info" style="font-size:12px;line-height:1.5">
+        &#8505; Mostra apenas os nomes de domínio consultados pelo próprio
+        aparelho — não decodifica tráfego HTTPS nem de outros dispositivos.
+      </div>
+      <div class="output" id="vpn-out"></div>
+    </section>
+
     <section class="view" id="view-cve">
       <header><h2>&#128737; Busca de CVE</h2>
         <p>Pesquise vulnerabilidades por produto, sistema, protocolo, palavra-chave
@@ -253,6 +291,12 @@
         <button class="run alt" onclick="runWpscan()">WPScan</button>
         <button class="run" onclick="runSslscan()">Ciphers</button>
         <button class="run alt" onclick="runTlsversions()">Protocolos</button>
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runExposed()">Arquivos Expostos</button>
+        <button class="run alt" onclick="runRedirect()">Open Redirect</button>
+        <button class="run" onclick="runGraphql()">GraphQL</button>
+        <button class="run alt" onclick="runSsrfCloud()">SSRF Cloud</button>
       </div>
       <div class="output" id="wt-out"></div>
     </section>

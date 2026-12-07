@@ -85,3 +85,16 @@ Ou abra a pasta `android/` no Android Studio e use **Build > Build APK(s)**.
 | 🌱 Subdomínios | Brute-force DNS de subdomínios comuns. |
 | 📁 Directory Scan | Descoberta de diretórios/arquivos comuns via HTTP. |
 | 🔧 Utils | Encode/decode (Base64/URL/Hex/HTML), hashes, identificação de hash, senhas. |
+
+### Adicionados recentemente
+
+| Módulo | O que faz |
+|--------|-----------|
+| 🔒 Security Headers (nota A-F) | Pontua os headers de segurança da resposta e sinaliza risco de clickjacking. |
+| 🗂️ Arquivos Expostos | Testa `.git/`, `.env`, backups, credenciais e configs comuns deixados acessíveis. |
+| ↪️ Open Redirect | Injeta payloads em parâmetros de redirecionamento e detecta `Location` para domínio externo. |
+| 🧩 GraphQL Introspection | Localiza endpoints `/graphql` e testa se a introspecção do schema está habilitada. |
+| 📧 SPF / DKIM / DMARC | Consulta os registros DNS de autenticação de e-mail e aponta falhas de spoofing. |
+| ☁️ SSRF Cloud Metadata | Testa parâmetros que aceitam URL contra os endpoints de metadata da AWS/GCP/Azure/Alibaba/DO. |
+| 🔵 Bluetooth Recon | Varredura passiva de dispositivos BLE próximos (endereço, nome, RSSI). |
+| 📡 Monitor de Tráfego (DNS) | VPN local sem root que intercepta e repassa consultas DNS do aparelho, exibindo os domínios consultados. |
