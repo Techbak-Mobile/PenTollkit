@@ -143,6 +143,7 @@ class NativeBridge(private val webView: WebView) {
                     "wifiscan" -> wifiScan()
                     "cvesearch" -> cveSearch(p)
                     "osint" -> osint(p)
+                    "ipinfo" -> ipinfo(p)
                     "crawl" -> crawl(p)
                     "landiscover" -> landiscover()
                     "username" -> usernameHunt(p)
@@ -750,6 +751,170 @@ class NativeBridge(private val webView: WebView) {
         }
         result.put("wayback", urls)
         return result
+    }
+
+    // ------------------------------------------- IP Info (multi-fonte + datacenter)
+    // Consulta varios geolocalizadores de IP em paralelo (cada um usa base de dados
+    // propria, por isso podem divergir em cidade/pais) e tenta identificar se o IP
+    // pertence a um provedor de hospedagem/VPS/cloud (Hostinger, AWS, OVH, etc.) em
+    // vez de um IP residencial, combinando as flags das APIs com um dicionario de
+    // nomes conhecidos de provedores.
+    private val hostingKeywords = listOf(
+        "hostinger", "digitalocean", "digital ocean", "amazon", "aws ", "amazonaws",
+        "google cloud", "google llc", "microsoft", "azure", "ovh", "hetzner",
+        "linode", "akamai connected cloud", "vultr", "contabo", "scaleway", "upcloud",
+        "oracle cloud", "ionos", "1&1", "godaddy", "namecheap", "datacamp",
+        "m247", "leaseweb", "alibaba", "tencent", "dreamhost", "bluehost",
+        "a2 hosting", "inmotion", "liquid web", "rackspace", "softlayer",
+        "ibm cloud", "cloudflare", "fastly", "quadranet", "psychz", "colocrossing",
+        "clouvider", "hivelocity", "zenlayer", "virmach", "ramnode", "buyvm",
+        "time4vps", "cherry servers", "g-core", "yandex", "selectel", "firstvds",
+        "timeweb", "beget", "reg.ru", "choopa", "frantech", "greencloud",
+        "shock hosting", "ponynet", "kamatera", "servers.com", "web werks",
+        "nforce", "worldstream", "serverius", "host europe", "interserver",
+        "vps", "cloud server", "data center", "datacenter", "colocation", "hosting"
+    )
+
+    private fun ipinfo(p: JSONObject): JSONObject {
+        val raw = cleanHost(p.optString("ip"))
+        if (raw.isEmpty()) throw IllegalArgumentException("Informe um IP ou host.")
+        val ip = try {
+            InetAddress.getByName(raw).hostAddress ?: raw
+        } catch (_: Exception) {
+            raw
+        }
+
+        val futures = listOf(
+            pool.submit<JSONObject?> { ipInfoSourceIpApiCom(ip) },
+            pool.submit<JSONObject?> { ipInfoSourceIpWhoIs(ip) },
+            pool.submit<JSONObject?> { ipInfoSourceIpApiCo(ip) },
+            pool.submit<JSONObject?> { ipInfoSourceFreeIpApi(ip) }
+        )
+        val results = futures.mapNotNull { try { it.get() } catch (_: Exception) { null } }
+        val sources = JSONArray()
+        results.forEach { sources.put(it) }
+
+        val countries = results.mapNotNull { it.optString("country").trim().ifEmpty { null } }
+        val divergent = countries.toSet().size > 1
+
+        val reasons = mutableListOf<String>()
+        var providerGuess: String? = null
+        val apiHosting = results.any { it.optBoolean("hosting", false) }
+        if (apiHosting) reasons.add("Marcado como hosting/datacenter por ao menos uma fonte")
+        val apiProxy = results.any { it.optBoolean("proxy", false) }
+        if (apiProxy) reasons.add("Marcado como proxy/VPN por ao menos uma fonte")
+
+        val haystack = results.joinToString(" ") { r ->
+            listOf("org", "isp", "asname", "reverse").joinToString(" ") { k -> r.optString(k) }
+        }.lowercase()
+        for (kw in hostingKeywords) {
+            if (haystack.contains(kw)) {
+                if (providerGuess == null) providerGuess = kw.trim()
+                reasons.add("Nome do provedor/ASN contem \"${kw.trim()}\"")
+            }
+        }
+
+        return JSONObject().apply {
+            put("input", raw)
+            put("ip", ip)
+            put("sources", sources)
+            put("divergent_location", divergent)
+            put("hosting", JSONObject().apply {
+                put("likely_datacenter", apiHosting || providerGuess != null)
+                put("provider_guess", providerGuess ?: JSONObject.NULL)
+                put("proxy_or_vpn", apiProxy)
+                put("reasons", JSONArray().also { a -> reasons.distinct().forEach { a.put(it) } })
+            })
+        }
+    }
+
+    // org.json lanca exception ao serializar NaN/Infinity, entao so grava lat/lon
+    // quando a fonte de fato devolveu coordenadas validas.
+    private fun JSONObject.putLatLon(lat: Double, lon: Double) {
+        if (!lat.isNaN() && !lon.isNaN()) {
+            put("lat", lat)
+            put("lon", lon)
+        }
+    }
+
+    private fun ipInfoSourceIpApiCom(ip: String): JSONObject? = try {
+        val (code, body) = httpGet(
+            "http://ip-api.com/json/$ip?fields=status,country,regionName,city,isp,org,as,asname,reverse,proxy,hosting,mobile,lat,lon",
+            10000
+        )
+        val j = JSONObject(body)
+        if (code != 200 || j.optString("status") != "success") null else JSONObject().apply {
+            put("source", "ip-api.com")
+            put("country", j.optString("country"))
+            put("region", j.optString("regionName"))
+            put("city", j.optString("city"))
+            put("isp", j.optString("isp"))
+            put("org", j.optString("org"))
+            put("asn", j.optString("as"))
+            put("asname", j.optString("asname"))
+            put("reverse", j.optString("reverse"))
+            putLatLon(j.optDouble("lat"), j.optDouble("lon"))
+            put("hosting", j.optBoolean("hosting", false))
+            put("proxy", j.optBoolean("proxy", false))
+            put("mobile", j.optBoolean("mobile", false))
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun ipInfoSourceIpWhoIs(ip: String): JSONObject? = try {
+        val (code, body) = httpGet("https://ipwho.is/$ip", 10000)
+        val j = JSONObject(body)
+        if (code != 200 || !j.optBoolean("success", true)) null else {
+            val conn = j.optJSONObject("connection")
+            JSONObject().apply {
+                put("source", "ipwho.is")
+                put("country", j.optString("country"))
+                put("region", j.optString("region"))
+                put("city", j.optString("city"))
+                put("isp", conn?.optString("isp") ?: "")
+                put("org", conn?.optString("org") ?: "")
+                put("asn", conn?.let { "AS" + it.optInt("asn") } ?: "")
+                putLatLon(j.optDouble("latitude"), j.optDouble("longitude"))
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun ipInfoSourceIpApiCo(ip: String): JSONObject? = try {
+        val (code, body) = httpGet("https://ipapi.co/$ip/json/", 10000)
+        val j = JSONObject(body)
+        if (code != 200 || j.has("error")) null else JSONObject().apply {
+            put("source", "ipapi.co")
+            put("country", j.optString("country_name"))
+            put("region", j.optString("region"))
+            put("city", j.optString("city"))
+            put("isp", j.optString("org"))
+            put("org", j.optString("org"))
+            put("asn", j.optString("asn"))
+            putLatLon(j.optDouble("latitude"), j.optDouble("longitude"))
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun ipInfoSourceFreeIpApi(ip: String): JSONObject? = try {
+        val (code, body) = httpGet("https://freeipapi.com/api/json/$ip", 10000)
+        val j = JSONObject(body)
+        if (code != 200) null else JSONObject().apply {
+            put("source", "freeipapi.com")
+            put("country", j.optString("countryName"))
+            put("region", j.optString("regionName"))
+            put("city", j.optString("cityName"))
+            put("isp", "")
+            put("org", "")
+            put("asn", "")
+            putLatLon(j.optDouble("latitude"), j.optDouble("longitude"))
+            put("proxy", j.optBoolean("isProxy", false))
+        }
+    } catch (_: Exception) {
+        null
     }
 
     // ----------------------------------------------------- Crawler + minerador JS

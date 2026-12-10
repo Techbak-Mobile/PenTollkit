@@ -18,6 +18,7 @@
       <option value="dorks">&#128269; Google Dorks</option>
       <option value="portscan">&#128225; Port Scanner</option>
       <option value="dns">&#127760; DNS / WHOIS</option>
+      <option value="ipinfo">&#127757; IP Info</option>
       <option value="headers">&#128220; HTTP Headers</option>
       <option value="subdomain">&#127793; Subdomínios</option>
       <option value="dirscan">&#128193; Directory Scan</option>
@@ -87,6 +88,19 @@
         <button class="run alt" onclick="runSpf()">SPF/DKIM/DMARC</button>
       </div>
       <div class="output" id="dns-out"></div>
+    </section>
+
+    <section class="view" id="view-ipinfo">
+      <header><h2>&#127757; IP Info</h2>
+        <p>Geolocalização de um IP (ou domínio, que é resolvido) cruzando várias
+        fontes — elas usam bases diferentes e podem divergir — e tenta detectar
+        se o IP é de datacenter/VPS/cloud (Hostinger, AWS, OVH, etc.) em vez de
+        residencial.</p></header>
+      <div class="controls">
+        <input type="text" id="ipinfo-ip" placeholder="8.8.8.8 ou exemplo.com" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runIpinfo()">Consultar</button>
+      </div>
+      <div class="output" id="ipinfo-out"></div>
     </section>
 
     <section class="view" id="view-headers">

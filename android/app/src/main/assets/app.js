@@ -656,6 +656,44 @@ async function runOsint() {
   out.innerHTML = html;
 }
 
+// ============================================================ IP Info (multi-fonte)
+async function runIpinfo() {
+  const out = document.getElementById("ipinfo-out");
+  const ipRaw = document.getElementById("ipinfo-ip").value.trim();
+  if (!ipRaw) return error(out, "Informe um IP ou domínio.");
+  loading(out);
+  const r = await nativeCall("ipinfo", { ip: ipRaw });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("IP Info", d.ip || d.input, d);
+  const h = d.hosting || {};
+  let html = `<div class="card">
+    <h4>Resumo</h4>
+    <div class="kv"><b>IP:</b> ${escapeHtml(d.ip)}</div>
+    <div class="kv"><b>Datacenter / VPS / cloud provável:</b> <span class="badge ${h.likely_datacenter ? "bad" : "ok"}">${h.likely_datacenter ? "SIM" : "não detectado"}</span></div>
+    ${h.provider_guess ? `<div class="kv"><b>Provedor provável:</b> ${escapeHtml(h.provider_guess)}</div>` : ""}
+    ${h.proxy_or_vpn ? `<div class="kv"><span class="badge warn">Proxy/VPN sinalizado por alguma fonte</span></div>` : ""}
+    ${d.divergent_location ? `<div class="kv"><span class="badge warn">&#9888; As fontes divergem quanto à localização (normal, cada uma usa base própria)</span></div>` : ""}
+    ${(h.reasons || []).map(rs => `<div class="kv" style="color:var(--muted)">&bull; ${escapeHtml(rs)}</div>`).join("")}
+  </div>`;
+
+  if (!d.sources || !d.sources.length) {
+    out.innerHTML = html + '<div class="msg info">Nenhuma das fontes respondeu (sem internet ou IP inválido?).</div>';
+    return;
+  }
+  for (const s of d.sources) {
+    html += `<div class="card">
+      <div class="kv"><b style="color:var(--text)">${escapeHtml(s.source)}</b></div>
+      ${(s.city || s.region || s.country) ? `<div class="kv"><b>Local:</b> ${escapeHtml([s.city, s.region, s.country].filter(Boolean).join(", "))}</div>` : ""}
+      ${s.isp ? `<div class="kv"><b>ISP:</b> ${escapeHtml(s.isp)}</div>` : ""}
+      ${s.org ? `<div class="kv"><b>Org:</b> ${escapeHtml(s.org)}</div>` : ""}
+      ${s.asn ? `<div class="kv"><b>ASN:</b> ${escapeHtml(s.asn)}</div>` : ""}
+      ${s.reverse ? `<div class="kv"><b>rDNS:</b> ${escapeHtml(s.reverse)}</div>` : ""}
+    </div>`;
+  }
+  out.innerHTML = html;
+}
+
 // ============================================================ Crawler + JS
 async function runCrawl() {
   const out = document.getElementById("crawl-out");
@@ -1586,7 +1624,7 @@ function runPassword() {
 }
 
 // Enter dispara acao principal
-const enterMap = { "dork-domain": runDorks, "ps-host": runPortscan, "dns-domain": runDns, "hd-url": runHeaders, "sub-domain": runSubdomain, "dir-url": runDirscan, "cve-q": runCve, "osint-domain": runOsint, "crawl-url": runCrawl, "uh-user": runUserhunt, "rp-url": runRepeater, "cred-q": searchCreds, "sq-url": runSqli, "apk-q": runApkList, "xss-url": runXss, "ci-url": runCmdinject, "dt-domain": runDnstwist, "rv-range": runRevdns };
+const enterMap = { "dork-domain": runDorks, "ps-host": runPortscan, "dns-domain": runDns, "ipinfo-ip": runIpinfo, "hd-url": runHeaders, "sub-domain": runSubdomain, "dir-url": runDirscan, "cve-q": runCve, "osint-domain": runOsint, "crawl-url": runCrawl, "uh-user": runUserhunt, "rp-url": runRepeater, "cred-q": searchCreds, "sq-url": runSqli, "apk-q": runApkList, "xss-url": runXss, "ci-url": runCmdinject, "dt-domain": runDnstwist, "rv-range": runRevdns };
 for (const [id, fn] of Object.entries(enterMap)) {
   const el = document.getElementById(id);
   if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); fn(); } });
