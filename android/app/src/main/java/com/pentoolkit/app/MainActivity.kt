@@ -3,6 +3,7 @@ package com.pentoolkit.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -15,6 +16,8 @@ import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import android.content.pm.PackageManager
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
 
 /**
  * Activity unica: hospeda uma WebView que renderiza o dashboard (assets/index.html)
@@ -138,39 +141,78 @@ class MainActivity : AppCompatActivity() {
 
     private fun readExifJson(uri: Uri): String {
         return try {
-            contentResolver.openInputStream(uri).use { input ->
-                val exif = ExifInterface(input!!)
-                val meta = JSONObject()
-                fun grab(label: String, tag: String) {
-                    exif.getAttribute(tag)?.let { if (it.isNotBlank()) meta.put(label, it) }
-                }
-                grab("Fabricante", ExifInterface.TAG_MAKE)
-                grab("Modelo", ExifInterface.TAG_MODEL)
-                grab("Software", ExifInterface.TAG_SOFTWARE)
-                grab("Data/hora", ExifInterface.TAG_DATETIME)
-                grab("Data original", ExifInterface.TAG_DATETIME_ORIGINAL)
-                grab("Largura", ExifInterface.TAG_IMAGE_WIDTH)
-                grab("Altura", ExifInterface.TAG_IMAGE_LENGTH)
-                grab("Orientação", ExifInterface.TAG_ORIENTATION)
-                grab("ISO", ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
-                grab("Exposição", ExifInterface.TAG_EXPOSURE_TIME)
-                grab("Abertura", ExifInterface.TAG_F_NUMBER)
-                grab("Foco (mm)", ExifInterface.TAG_FOCAL_LENGTH)
-                val data = JSONObject().put("exif", meta)
-                val latLong = FloatArray(2)
-                if (exif.getLatLong(latLong)) {
-                    data.put("gps", JSONObject().apply {
-                        put("lat", latLong[0].toDouble())
-                        put("lon", latLong[1].toDouble())
-                        put("maps", "https://maps.google.com/?q=${latLong[0]},${latLong[1]}")
-                    })
-                }
-                exif.getAttribute(ExifInterface.TAG_GPS_ALTITUDE)?.let { data.put("altitude", it) }
-                JSONObject().put("ok", true).put("data", data).toString()
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Nao foi possivel ler o arquivo.")
+            val exif = ExifInterface(ByteArrayInputStream(bytes))
+            val meta = JSONObject()
+            fun grab(label: String, tag: String) {
+                exif.getAttribute(tag)?.let { if (it.isNotBlank()) meta.put(label, it) }
             }
+            grab("Fabricante", ExifInterface.TAG_MAKE)
+            grab("Modelo", ExifInterface.TAG_MODEL)
+            grab("Software", ExifInterface.TAG_SOFTWARE)
+            grab("Data/hora", ExifInterface.TAG_DATETIME)
+            grab("Data original", ExifInterface.TAG_DATETIME_ORIGINAL)
+            grab("Largura", ExifInterface.TAG_IMAGE_WIDTH)
+            grab("Altura", ExifInterface.TAG_IMAGE_LENGTH)
+            grab("Orientação", ExifInterface.TAG_ORIENTATION)
+            grab("ISO", ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
+            grab("Exposição", ExifInterface.TAG_EXPOSURE_TIME)
+            grab("Abertura", ExifInterface.TAG_F_NUMBER)
+            grab("Foco (mm)", ExifInterface.TAG_FOCAL_LENGTH)
+            val data = JSONObject().put("exif", meta)
+            val latLong = FloatArray(2)
+            if (exif.getLatLong(latLong)) {
+                data.put("gps", JSONObject().apply {
+                    put("lat", latLong[0].toDouble())
+                    put("lon", latLong[1].toDouble())
+                    put("maps", "https://maps.google.com/?q=${latLong[0]},${latLong[1]}")
+                })
+            }
+            exif.getAttribute(ExifInterface.TAG_GPS_ALTITUDE)?.let { data.put("altitude", it) }
+
+            // Hashes locais p/ comparar/identificar a imagem depois - nunca saem do
+            // aparelho (so usados aqui e, se o usuario quiser, digitados em outro
+            // lugar manualmente). sha256 = identidade exata; dHash = perceptual
+            // (acha a mesma imagem recomprimida/redimensionada).
+            data.put("sha256", MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bmp != null) {
+                data.put("width", bmp.width)
+                data.put("height", bmp.height)
+                data.put("dhash", computeDHash(bmp))
+                bmp.recycle()
+            }
+            JSONObject().put("ok", true).put("data", data).toString()
         } catch (e: Exception) {
             "{\"ok\":false,\"error\":${JSONObject.quote("Falha ao ler EXIF: ${e.message}")}}"
         }
+    }
+
+    // dHash (difference hash) de 64 bits: reduz p/ 9x8 em escala de cinza e
+    // compara pixels adjacentes - imagens visualmente parecidas dao hashes
+    // parecidos (poucos bits diferentes), mesmo apos recompressao/resize.
+    private fun computeDHash(bmp: android.graphics.Bitmap): String {
+        val resized = android.graphics.Bitmap.createScaledBitmap(bmp, 9, 8, true)
+        var hash = 0L
+        var bit = 0
+        for (y in 0 until 8) {
+            for (x in 0 until 8) {
+                val g1 = grayscale(resized.getPixel(x, y))
+                val g2 = grayscale(resized.getPixel(x + 1, y))
+                if (g1 < g2) hash = hash or (1L shl bit)
+                bit++
+            }
+        }
+        resized.recycle()
+        return java.lang.Long.toHexString(hash).padStart(16, '0')
+    }
+
+    private fun grayscale(pixel: Int): Int {
+        val r = (pixel shr 16) and 0xff
+        val g = (pixel shr 8) and 0xff
+        val b = pixel and 0xff
+        return (r + g + b) / 3
     }
 
     override fun onDestroy() {

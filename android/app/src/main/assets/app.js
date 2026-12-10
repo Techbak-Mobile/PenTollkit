@@ -1727,16 +1727,53 @@ function runEncoder() {
 }
 
 // --- exiftool / dnstwist / revdns (aba Forense) ---
+const IMAGE_SEARCH_ENGINES_BY_URL = [
+  ["Google Images", u => `https://www.google.com/searchbyimage?image_url=${encodeURIComponent(u)}&safe=off`],
+  ["Yandex", u => `https://yandex.com/images/search?rpt=imageview&url=${encodeURIComponent(u)}`],
+  ["Bing Visual Search", u => `https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:${encodeURIComponent(u)}`],
+  ["TinEye", u => `https://tineye.com/search?url=${encodeURIComponent(u)}`],
+];
+const IMAGE_SEARCH_ENGINES_UPLOAD = [
+  ["Google Images", "https://images.google.com/"],
+  ["Yandex", "https://yandex.com/images/"],
+  ["Bing Visual Search", "https://www.bing.com/visualsearch"],
+  ["TinEye", "https://tineye.com/"],
+];
+
 async function runExif() {
   const out = document.getElementById("exif-out");
   out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de imagem...</div>';
   const r = await nativePick(); if (!r.ok) return error(out, r.error);
-  const d = r.data; addFinding("EXIF", "imagem", { gps: !!d.gps, campos: Object.keys(d.exif || {}).length });
+  const d = r.data; addFinding("EXIF", "imagem", { gps: !!d.gps, campos: Object.keys(d.exif || {}).length, sha256: d.sha256 });
   let html = "";
   if (d.gps) html += `<div class="card"><h4 style="color:var(--danger)">&#128205; GPS encontrado</h4><div class="kv"><b>Lat:</b> ${d.gps.lat} &nbsp; <b>Lon:</b> ${d.gps.lon}</div><div class="kv"><a class="mini" href="${d.gps.maps}" target="_blank" rel="noopener">Abrir no Maps &#8599;</a></div></div>`;
   const ex = d.exif || {}; const keys = Object.keys(ex);
   if (keys.length) { html += `<div class="card"><h4>Metadados</h4>`; for (const k of keys) html += `<div class="kv"><b>${escapeHtml(k)}:</b> ${escapeHtml(String(ex[k]))}</div>`; html += "</div>"; }
-  if (!d.gps && !keys.length) html = '<div class="msg info">Imagem sem metadados EXIF (provavelmente removidos por app/rede social).</div>';
+  if (!d.gps && !keys.length) html += '<div class="msg info">Imagem sem metadados EXIF (provavelmente removidos por app/rede social).</div>';
+
+  html += `<div class="card"><h4>Hashes (locais, pra identificar/comparar depois)</h4>
+    ${d.width ? `<div class="kv"><b>Dimensões:</b> ${d.width}×${d.height}</div>` : ""}
+    ${d.sha256 ? `<div class="kv copyable" onclick='copy(${JSON.stringify(d.sha256)})'><b>SHA256:</b> ${escapeHtml(d.sha256)}</div>` : ""}
+    ${d.dhash ? `<div class="kv copyable" onclick='copy(${JSON.stringify(d.dhash)})'><b>dHash:</b> ${escapeHtml(d.dhash)}</div>` : ""}
+  </div>`;
+
+  html += `<div class="card"><h4>Buscar essa foto na web</h4>
+    <div class="kv" style="color:var(--muted);font-size:12px">O arquivo está só no aparelho — abra um dos links abaixo e envie a foto manualmente lá (nenhum motor aceita upload por link direto).</div>
+    ${IMAGE_SEARCH_ENGINES_UPLOAD.map(([name, url]) => `<div class="kv"><a class="mini" href="${url}" target="_blank" rel="noopener">${escapeHtml(name)} &#8599;</a></div>`).join("")}
+  </div>`;
+  out.innerHTML = html;
+}
+
+function runReverseImageLinks() {
+  const out = document.getElementById("revimg-out");
+  const url = document.getElementById("revimg-url").value.trim();
+  if (!url) return error(out, "Informe a URL da imagem.");
+  addFinding("Busca de Imagem Reversa", url, { url });
+  let html = `<div class="card"><h4>Links de busca pronta</h4>`;
+  for (const [name, build] of IMAGE_SEARCH_ENGINES_BY_URL) {
+    html += `<div class="kv"><a class="mini" href="${build(url)}" target="_blank" rel="noopener">${escapeHtml(name)} &#8599;</a></div>`;
+  }
+  html += `</div>`;
   out.innerHTML = html;
 }
 async function runDnstwist() {
@@ -1874,7 +1911,7 @@ function runPassword() {
 }
 
 // Enter dispara acao principal
-const enterMap = { "dork-domain": runDorks, "ps-host": runPortscan, "dns-domain": runDns, "ipinfo-ip": runIpinfo, "rdap-q": runRdap, "hd-url": runHeaders, "sub-domain": runSubdomain, "dir-url": runDirscan, "cve-q": runCve, "breach-key": runBreach, "osint-domain": runOsint, "crawl-url": runCrawl, "uh-user": runUserhunt, "rp-url": runRepeater, "cred-q": searchCreds, "sq-url": runSqli, "apk-q": runApkList, "xss-url": runXss, "ci-url": runCmdinject, "dt-domain": runDnstwist, "rv-range": runRevdns, "u-pwned-pass": runPwpwned };
+const enterMap = { "dork-domain": runDorks, "ps-host": runPortscan, "dns-domain": runDns, "ipinfo-ip": runIpinfo, "rdap-q": runRdap, "hd-url": runHeaders, "sub-domain": runSubdomain, "dir-url": runDirscan, "cve-q": runCve, "breach-key": runBreach, "osint-domain": runOsint, "crawl-url": runCrawl, "uh-user": runUserhunt, "rp-url": runRepeater, "cred-q": searchCreds, "sq-url": runSqli, "apk-q": runApkList, "xss-url": runXss, "ci-url": runCmdinject, "dt-domain": runDnstwist, "rv-range": runRevdns, "u-pwned-pass": runPwpwned, "revimg-url": runReverseImageLinks };
 for (const [id, fn] of Object.entries(enterMap)) {
   const el = document.getElementById(id);
   if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); fn(); } });

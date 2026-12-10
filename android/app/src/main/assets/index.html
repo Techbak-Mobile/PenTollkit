@@ -513,14 +513,31 @@
 
     <section class="view" id="view-forense">
       <header><h2>&#128373; Forense / OSINT+</h2>
-        <p>Metadados de imagem, typosquatting e DNS reverso.</p></header>
+        <p>Metadados de imagem, busca de imagem reversa, typosquatting e DNS reverso.</p></header>
 
       <div class="util-block">
-        <h3>exiftool (metadados de imagem)</h3>
+        <h3>exiftool + hashes (metadados de imagem local)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Lê EXIF/GPS e calcula hashes locais (SHA256 e dHash perceptual) — nada
+          sai do aparelho aqui. Pra buscar essa imagem na web, use os links de
+          upload manual que aparecem no resultado.</p>
         <div class="controls">
           <button class="run" onclick="runExif()">Escolher imagem</button>
         </div>
         <div class="output" id="exif-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Busca de imagem reversa (por URL)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Se você já tem a URL da imagem (de um crawler, rede social, etc.), gera
+          o link direto de busca reversa em cada motor — sem scraping, só abre a
+          busca já pronta no navegador.</p>
+        <div class="controls">
+          <input type="text" id="revimg-url" placeholder="https://exemplo.com/foto.jpg" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runReverseImageLinks()">Gerar links</button>
+        </div>
+        <div class="output" id="revimg-out"></div>
       </div>
 
       <div class="util-block">
