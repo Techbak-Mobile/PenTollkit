@@ -247,6 +247,21 @@
       <div class="output" id="breach-out"></div>
     </section>
 
+    <section class="view" id="view-mailheader">
+      <header><h2>&#128231; Análise de Cabeçalho de E-mail</h2>
+        <p>Cole o cabeçalho bruto do e-mail (no Gmail: "Mostrar original"; no
+        Outlook: "Exibir fonte da mensagem"). Tudo é processado localmente,
+        neste aparelho — nada é enviado pela rede nesta etapa.</p></header>
+      <div class="controls">
+        <textarea id="mh-raw" rows="10" placeholder="Cole aqui o cabeçalho completo do e-mail..."></textarea>
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runMailHeader()">Analisar</button>
+        <button class="run alt" onclick="document.getElementById('mh-raw').value='';document.getElementById('mh-out').innerHTML='';">Limpar</button>
+      </div>
+      <div class="output" id="mh-out"></div>
+    </section>
+
     <section class="view" id="view-osint">
       <header><h2>&#128373; Coleta OSINT passiva</h2>
         <p>Coleta passiva de um domínio: subdomínios (crt.sh), URLs históricas

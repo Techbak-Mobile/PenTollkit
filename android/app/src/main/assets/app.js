@@ -46,6 +46,7 @@ const TOOL_TREE = [
     ["userhunt", "Caça Username"],
     ["cve", "CVE Search"],
     ["breach", "Vazamentos (HIBP)"],
+    ["mailheader", "Análise de Cabeçalho de E-mail"],
   ]},
   { cat: "Rede", icon: "&#127760;", items: [
     ["portscan", "Port Scanner"],
@@ -889,6 +890,194 @@ async function runBreach() {
       <div class="kv"><b>Dados expostos:</b> ${(b.classes || []).map(c => `<span class="badge warn">${escapeHtml(c)}</span>`).join(" ")}</div>
     </div>`;
   }
+  out.innerHTML = html;
+}
+
+// ============================================================ Análise de Cabeçalho de E-mail (100% local)
+function mhIsPrivateIp(ip) {
+  if (!ip) return false;
+  if (ip.includes(":")) {
+    const l = ip.toLowerCase();
+    return l === "::1" || l.startsWith("fe80:") || l.startsWith("fc") || l.startsWith("fd");
+  }
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (!m) return false;
+  const a = +m[1], b = +m[2];
+  return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+}
+function mhExtractIps(s) {
+  const out = [];
+  // IPs entre colchetes (formato padrão do Received: "host [1.2.3.4]" ou "[2001:db8::1]")
+  for (const b of (s.match(/\[([0-9a-fA-F]*(?:[.:][0-9a-fA-F]*)+)\]/g) || [])) out.push(b.slice(1, -1));
+  out.push(...(s.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || []));
+  // IPv6 solto: só aceita se tiver letra hex ou "::" (evita confundir com horários HH:MM:SS)
+  for (const c of (s.match(/\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b/g) || [])) {
+    if (/[a-fA-F]/.test(c) || c.includes("::")) out.push(c);
+  }
+  return [...new Set(out)];
+}
+function mhExtractEmail(s) {
+  if (!s) return "";
+  const m = s.match(/<([^>]+)>/) || s.match(/([\w.+-]+@[\w.-]+)/);
+  return m ? m[1].trim() : "";
+}
+function mhDomain(addr) {
+  const i = (addr || "").lastIndexOf("@");
+  return i >= 0 ? addr.slice(i + 1).toLowerCase() : "";
+}
+function mhAuthBadge(word) {
+  const w = (word || "").toLowerCase();
+  if (w === "pass") return "ok";
+  if (w === "fail" || w === "hardfail") return "bad";
+  return "warn"; // softfail, neutral, none, temperror, permerror...
+}
+function mhParseHeader(raw) {
+  const headerPart = raw.split(/\r?\n\r?\n/)[0];
+  const lines = [];
+  for (const l of headerPart.split(/\r?\n/)) {
+    if (/^[ \t]/.test(l) && lines.length) lines[lines.length - 1] += " " + l.trim();
+    else if (l.trim()) lines.push(l);
+  }
+  const fields = {};
+  for (const l of lines) {
+    const idx = l.indexOf(":");
+    if (idx < 0) continue;
+    const name = l.slice(0, idx).trim().toLowerCase();
+    const value = l.slice(idx + 1).trim();
+    (fields[name] = fields[name] || []).push(value);
+  }
+  const get1 = n => (fields[n] && fields[n][0]) || "";
+
+  const received = (fields["received"] || []).map(v => ({
+    raw: v,
+    from: (v.match(/from\s+([^\s;]+(?:\s*\([^)]*\))?)/i) || [])[1] || "",
+    by: (v.match(/\bby\s+([^\s;]+)/i) || [])[1] || "",
+    ips: mhExtractIps(v),
+    ts: v.split(";").slice(-1)[0].trim(),
+  }));
+  const chain = received.slice().reverse(); // ordem cronológica: origem primeiro
+  let originHop = null, originIp = "";
+  for (const hop of chain) {
+    const pub = hop.ips.find(ip => !mhIsPrivateIp(ip));
+    if (pub) { originHop = hop; originIp = pub; break; }
+  }
+
+  const authParsed = (fields["authentication-results"] || []).map(v => ({
+    raw: v,
+    spf: (v.match(/\bspf=(\w+)/i) || [])[1] || "",
+    dkim: (v.match(/\bdkim=(\w+)/i) || [])[1] || "",
+    dmarc: (v.match(/\bdmarc=(\w+)/i) || [])[1] || "",
+  }));
+  const receivedSpfResult = (get1("received-spf").match(/^(\w+)/) || [])[1] || "";
+
+  const fromAddr = mhExtractEmail(get1("from"));
+  const replyToAddr = mhExtractEmail(get1("reply-to"));
+  const returnPathAddr = mhExtractEmail(get1("return-path"));
+  const fromDomain = mhDomain(fromAddr);
+  const replyToDomain = mhDomain(replyToAddr);
+  const returnPathDomain = mhDomain(returnPathAddr);
+
+  const findings = [];
+  if (authParsed.length) {
+    const last = authParsed[0];
+    if (last.spf && mhAuthBadge(last.spf) !== "ok") findings.push({ sev: mhAuthBadge(last.spf), text: `SPF: ${last.spf.toUpperCase()}` });
+    if (last.dkim && mhAuthBadge(last.dkim) !== "ok") findings.push({ sev: mhAuthBadge(last.dkim), text: `DKIM: ${last.dkim.toUpperCase()}` });
+    if (last.dmarc && mhAuthBadge(last.dmarc) !== "ok") findings.push({ sev: mhAuthBadge(last.dmarc), text: `DMARC: ${last.dmarc.toUpperCase()}` });
+  } else if (receivedSpfResult) {
+    if (mhAuthBadge(receivedSpfResult) !== "ok") findings.push({ sev: mhAuthBadge(receivedSpfResult), text: `Received-SPF: ${receivedSpfResult.toUpperCase()}` });
+  } else {
+    findings.push({ sev: "warn", text: "Nenhum resultado de SPF/DKIM/DMARC encontrado no cabeçalho." });
+  }
+  if (returnPathDomain && fromDomain && returnPathDomain !== fromDomain) {
+    findings.push({ sev: "bad", text: `From (${fromDomain}) e Return-Path (${returnPathDomain}) são domínios diferentes — sinal clássico de spoofing.` });
+  }
+  if (replyToDomain && fromDomain && replyToDomain !== fromDomain) {
+    findings.push({ sev: "warn", text: `From (${fromDomain}) e Reply-To (${replyToDomain}) são domínios diferentes.` });
+  }
+
+  return {
+    from: get1("from"), to: get1("to"), subject: get1("subject"), date: get1("date"),
+    messageId: get1("message-id"), xMailer: get1("x-mailer") || get1("x-mimeole"),
+    fromAddr, replyToAddr, returnPathAddr, fromDomain, replyToDomain, returnPathDomain,
+    chain, originHop, originIp, authParsed, receivedSpfResult, findings,
+  };
+}
+function mhCheckIp(ip) {
+  selectTool("ipinfo");
+  document.getElementById("ipinfo-ip").value = ip;
+  runIpinfo();
+}
+function runMailHeader() {
+  const out = document.getElementById("mh-out");
+  const raw = document.getElementById("mh-raw").value;
+  if (!raw.trim()) return error(out, "Cole o cabeçalho do e-mail primeiro.");
+  let d;
+  try { d = mhParseHeader(raw); } catch (e) { return error(out, "Não consegui interpretar esse texto como cabeçalho de e-mail."); }
+  addFinding("Análise de E-mail", d.fromAddr || d.originIp || "—", {
+    from: d.fromAddr, returnPath: d.returnPathAddr, originIp: d.originIp,
+    findings: d.findings.map(f => f.text),
+  });
+
+  let html = `<div class="card"><h4>Resumo</h4>
+    ${d.from ? `<div class="kv"><b>De:</b> ${escapeHtml(d.from)}</div>` : ""}
+    ${d.to ? `<div class="kv"><b>Para:</b> ${escapeHtml(d.to)}</div>` : ""}
+    ${d.subject ? `<div class="kv"><b>Assunto:</b> ${escapeHtml(d.subject)}</div>` : ""}
+    ${d.date ? `<div class="kv"><b>Data:</b> ${escapeHtml(d.date)}</div>` : ""}
+    ${d.messageId ? `<div class="kv"><b>Message-ID:</b> ${escapeHtml(d.messageId)}</div>` : ""}
+    ${d.xMailer ? `<div class="kv"><b>X-Mailer:</b> ${escapeHtml(d.xMailer)}</div>` : ""}
+  </div>`;
+
+  html += `<div class="card"><h4>Remetente — divergências</h4>
+    <div class="kv"><b>From:</b> ${escapeHtml(d.fromAddr || "—")} ${d.fromDomain ? `<span class="badge">${escapeHtml(d.fromDomain)}</span>` : ""}</div>
+    <div class="kv"><b>Reply-To:</b> ${escapeHtml(d.replyToAddr || "— (ausente)")} ${d.replyToDomain ? `<span class="badge ${d.replyToDomain === d.fromDomain ? "ok" : "warn"}">${escapeHtml(d.replyToDomain)}</span>` : ""}</div>
+    <div class="kv"><b>Return-Path:</b> ${escapeHtml(d.returnPathAddr || "— (ausente)")} ${d.returnPathDomain ? `<span class="badge ${d.returnPathDomain === d.fromDomain ? "ok" : "bad"}">${escapeHtml(d.returnPathDomain)}</span>` : ""}</div>
+  </div>`;
+
+  html += `<div class="card"><h4>Autenticação</h4>`;
+  if (d.authParsed.length) {
+    for (const a of d.authParsed) {
+      html += `<div class="kv">
+        ${a.spf ? `<span class="badge ${mhAuthBadge(a.spf)}">SPF ${escapeHtml(a.spf)}</span> ` : ""}
+        ${a.dkim ? `<span class="badge ${mhAuthBadge(a.dkim)}">DKIM ${escapeHtml(a.dkim)}</span> ` : ""}
+        ${a.dmarc ? `<span class="badge ${mhAuthBadge(a.dmarc)}">DMARC ${escapeHtml(a.dmarc)}</span>` : ""}
+      </div>`;
+    }
+  } else if (d.receivedSpfResult) {
+    html += `<div class="kv"><span class="badge ${mhAuthBadge(d.receivedSpfResult)}">Received-SPF ${escapeHtml(d.receivedSpfResult)}</span></div>`;
+  } else {
+    html += `<div class="kv" style="color:var(--muted)">Nenhum Authentication-Results/Received-SPF encontrado.</div>`;
+  }
+  html += `</div>`;
+
+  if (d.findings.length) {
+    html += `<div class="card"><h4>Achados</h4>`;
+    for (const f of d.findings) html += `<div class="kv"><span class="badge ${f.sev}">&#9888;</span> ${escapeHtml(f.text)}</div>`;
+    html += `</div>`;
+  }
+
+  html += `<div class="card"><h4>Cadeia de servidores (Received) — origem &#8594; destino</h4>`;
+  if (!d.chain.length) {
+    html += `<div class="kv" style="color:var(--muted)">Nenhum cabeçalho "Received" encontrado.</div>`;
+  } else {
+    d.chain.forEach((hop, i) => {
+      const isOrigin = hop === d.originHop;
+      html += `<div class="kv" style="${isOrigin ? "border-left:3px solid var(--danger);padding-left:8px" : ""}">
+        <b>#${i + 1}${isOrigin ? ' <span class="badge bad">origem provável</span>' : ""}</b><br>
+        ${hop.from ? `de: ${escapeHtml(hop.from)}<br>` : ""}
+        ${hop.by ? `por: ${escapeHtml(hop.by)}<br>` : ""}
+        ${hop.ips.length ? `IPs: ${hop.ips.map(ip => `<span class="copyable" onclick='copy(${JSON.stringify(ip)})'>${escapeHtml(ip)}</span>`).join(", ")}<br>` : ""}
+        ${hop.ts ? `<span style="color:var(--muted);font-size:12px">${escapeHtml(hop.ts)}</span>` : ""}
+      </div>`;
+    });
+  }
+  html += `</div>`;
+
+  if (d.originIp) {
+    html += `<div class="card"><div class="kv">
+      <button class="run" onclick='mhCheckIp(${JSON.stringify(d.originIp)})'>Verificar ${escapeHtml(d.originIp)} no IP Info &#8594;</button>
+    </div></div>`;
+  }
+
   out.innerHTML = html;
 }
 
