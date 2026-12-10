@@ -8,42 +8,24 @@
 </head>
 <body>
 <div class="app">
-  <!-- Topo mobile: seletor de ferramenta -->
+  <!-- Topo mobile: botao que abre a arvore de ferramentas categorizada -->
   <header class="topbar">
     <div class="brand">
       <span class="logo">&#9741;</span>
       <div><h1>PenToolkit</h1><small>recon suite</small></div>
     </div>
-    <select id="tool-select">
-      <option value="dorks">&#128269; Google Dorks</option>
-      <option value="portscan">&#128225; Port Scanner</option>
-      <option value="dns">&#127760; DNS / WHOIS</option>
-      <option value="ipinfo">&#127757; IP Info</option>
-      <option value="headers">&#128220; HTTP Headers</option>
-      <option value="subdomain">&#127793; Subdomínios</option>
-      <option value="dirscan">&#128193; Directory Scan</option>
-      <option value="wifi">&#128246; WiFi Recon</option>
-      <option value="wificrack">&#128273; WiFi Crack</option>
-      <option value="ble">&#128309; Bluetooth Recon</option>
-      <option value="vpnmonitor">&#128225; Monitor de Tráfego</option>
-      <option value="cve">&#128737; CVE Search</option>
-      <option value="osint">&#128373; Coleta OSINT</option>
-      <option value="crawl">&#128375; Crawler + JS</option>
-      <option value="lan">&#128421; Rede Local</option>
-      <option value="userhunt">&#129535; Caça Username</option>
-      <option value="webtest">&#129514; Testes Web</option>
-      <option value="repeater">&#128257; HTTP Repeater</option>
-      <option value="netcat">&#128268; Netcat</option>
-      <option value="fuzzer">&#127919; Fuzzer</option>
-      <option value="brute">&#128272; Brute / SQLi / Hash</option>
-      <option value="jwt">&#127915; JWT / Encoder</option>
-      <option value="forense">&#128373; Forense / OSINT+</option>
-      <option value="apk">&#129513; Analisador de APK</option>
-      <option value="payloads">&#129522; Payloads</option>
-      <option value="report">&#128203; Relatório</option>
-      <option value="utils">&#128295; Utils</option>
-    </select>
+    <button class="tool-trigger" id="tool-trigger" onclick="toggleToolTree()">
+      <span id="tool-trigger-label">&#128269; Google Dorks</span>
+      <span class="tt-trigger-chev">&#9662;</span>
+    </button>
   </header>
+
+  <div class="tool-tree-overlay" id="tool-tree-overlay" onclick="closeToolTree()">
+    <nav class="tool-tree" id="tool-tree" onclick="event.stopPropagation()">
+      <div class="tool-tree-title">Ferramentas</div>
+      <div id="tool-tree-body"></div>
+    </nav>
+  </div>
 
   <main class="main">
 
@@ -74,6 +56,7 @@
         <input type="text" id="ps-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
         <input type="text" id="ps-ports" placeholder="80,443 ou 1-1024 (opcional)" autocapitalize="none">
         <button class="run" onclick="runPortscan()">Escanear</button>
+        <button class="run alt" onclick="runIpv6scan()">Escanear IPv6</button>
       </div>
       <div class="output" id="ps-out"></div>
     </section>
@@ -101,6 +84,18 @@
         <button class="run" onclick="runIpinfo()">Consultar</button>
       </div>
       <div class="output" id="ipinfo-out"></div>
+    </section>
+
+    <section class="view" id="view-rdap">
+      <header><h2>&#127760; RDAP / ASN</h2>
+        <p>Dono oficial de um bloco de IP (RIR/ASN via BGPView) ou, dado um ASN
+        (ex.: AS13335), lista TODOS os blocos de IP que aquele provedor possui —
+        útil pra mapear a infraestrutura completa de uma empresa/hospedagem.</p></header>
+      <div class="controls">
+        <input type="text" id="rdap-q" placeholder="8.8.8.8, exemplo.com ou AS13335" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runRdap()">Consultar</button>
+      </div>
+      <div class="output" id="rdap-out"></div>
     </section>
 
     <section class="view" id="view-headers">
@@ -237,6 +232,21 @@
       <div class="output" id="cve-out"></div>
     </section>
 
+    <section class="view" id="view-breach">
+      <header><h2>&#128373; Vazamentos (HaveIBeenPwned)</h2>
+        <p>Checa se um e-mail apareceu em vazamentos conhecidos. Exige uma chave
+        de API gratuita sua da HIBP (haveibeenpwned.com/API/Key) — ela fica salva
+        só neste aparelho e é usada apenas nessa consulta.</p></header>
+      <div class="controls">
+        <input type="text" id="breach-email" placeholder="email@exemplo.com" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <input type="text" id="breach-key" placeholder="sua chave de API da HIBP" autocapitalize="none" autocorrect="off">
+        <button class="run" onclick="runBreach()">Consultar</button>
+      </div>
+      <div class="output" id="breach-out"></div>
+    </section>
+
     <section class="view" id="view-osint">
       <header><h2>&#128373; Coleta OSINT passiva</h2>
         <p>Coleta passiva de um domínio: subdomínios (crt.sh), URLs históricas
@@ -244,6 +254,7 @@
       <div class="controls">
         <input type="text" id="osint-domain" placeholder="exemplo.com" autocapitalize="none" autocorrect="off">
         <button class="run" onclick="runOsint()">Coletar</button>
+        <button class="run alt" onclick="runWellknown()">security.txt / Sitemap</button>
       </div>
       <div class="output" id="osint-out"></div>
     </section>
@@ -311,6 +322,10 @@
         <button class="run alt" onclick="runRedirect()">Open Redirect</button>
         <button class="run" onclick="runGraphql()">GraphQL</button>
         <button class="run alt" onclick="runSsrfCloud()">SSRF Cloud</button>
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runFavicon()">Favicon Hash</button>
+        <button class="run alt" onclick="runLibscan()">Libs JS Vulneráveis</button>
       </div>
       <div class="output" id="wt-out"></div>
     </section>
@@ -587,6 +602,18 @@
 
     <section class="view" id="view-utils">
       <header><h2>&#128295; Utilidades</h2><p>Encoders, hashes, identificação e gerador de senhas.</p></header>
+
+      <div class="util-block">
+        <h3>Senha Vazada (k-anonymity)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Só os 5 primeiros caracteres do hash SHA1 saem do aparelho — a senha
+          completa nunca é enviada (api.pwnedpasswords.com, sem chave).</p>
+        <div class="controls">
+          <input type="text" id="u-pwned-pass" placeholder="senha a verificar" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runPwpwned()">Verificar</button>
+        </div>
+        <div class="output" id="u-pwned-out"></div>
+      </div>
 
       <div class="util-block">
         <h3>Encode / Decode</h3>

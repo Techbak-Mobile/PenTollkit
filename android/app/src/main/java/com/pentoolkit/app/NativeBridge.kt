@@ -181,6 +181,13 @@ class NativeBridge(private val webView: WebView) {
                     "ssrfcloud" -> ssrfCloud(p)
                     "blescan" -> bleScan(p)
                     "vpnlog" -> vpnLog()
+                    "rdap" -> rdap(p)
+                    "breach" -> breach(p)
+                    "pwpwned" -> pwpwned(p)
+                    "favicon" -> favicon(p)
+                    "libscan" -> libscan(p)
+                    "wellknown" -> wellknown(p)
+                    "ipv6scan" -> ipv6scan(p)
                     else -> throw IllegalArgumentException("Acao desconhecida: $action")
                 }
                 response.put("ok", true)
@@ -790,9 +797,11 @@ class NativeBridge(private val webView: WebView) {
             pool.submit<JSONObject?> { ipInfoSourceIpApiCo(ip) },
             pool.submit<JSONObject?> { ipInfoSourceFreeIpApi(ip) }
         )
+        val torFuture = pool.submit<Boolean> { ipInfoTorCheck(ip) }
         val results = futures.mapNotNull { try { it.get() } catch (_: Exception) { null } }
         val sources = JSONArray()
         results.forEach { sources.put(it) }
+        val isTorExit = try { torFuture.get() } catch (_: Exception) { false }
 
         val countries = results.mapNotNull { it.optString("country").trim().ifEmpty { null } }
         val divergent = countries.toSet().size > 1
@@ -803,6 +812,7 @@ class NativeBridge(private val webView: WebView) {
         if (apiHosting) reasons.add("Marcado como hosting/datacenter por ao menos uma fonte")
         val apiProxy = results.any { it.optBoolean("proxy", false) }
         if (apiProxy) reasons.add("Marcado como proxy/VPN por ao menos uma fonte")
+        if (isTorExit) reasons.add("IP e um relay/no de saida Tor conhecido (onionoo.torproject.org)")
 
         val haystack = results.joinToString(" ") { r ->
             listOf("org", "isp", "asname", "reverse").joinToString(" ") { k -> r.optString(k) }
@@ -823,6 +833,7 @@ class NativeBridge(private val webView: WebView) {
                 put("likely_datacenter", apiHosting || providerGuess != null)
                 put("provider_guess", providerGuess ?: JSONObject.NULL)
                 put("proxy_or_vpn", apiProxy)
+                put("tor_exit", isTorExit)
                 put("reasons", JSONArray().also { a -> reasons.distinct().forEach { a.put(it) } })
             })
         }
@@ -915,6 +926,15 @@ class NativeBridge(private val webView: WebView) {
         }
     } catch (_: Exception) {
         null
+    }
+
+    // Onionoo e a API oficial do Tor Project para consultar relays/exit nodes
+    // atuais por IP - uso pretendido pelo proprio projeto, nao e scraping.
+    private fun ipInfoTorCheck(ip: String): Boolean = try {
+        val (code, body) = httpGet("https://onionoo.torproject.org/summary?search=$ip", 8000)
+        if (code != 200) false else (JSONObject(body).optJSONArray("relays")?.length() ?: 0) > 0
+    } catch (_: Exception) {
+        false
     }
 
     // ----------------------------------------------------- Crawler + minerador JS
@@ -2505,11 +2525,30 @@ class NativeBridge(private val webView: WebView) {
             dmarcRecords.any { it.contains("p=none", true) } -> findings.put("DMARC em modo 'p=none': apenas monitora, nao bloqueia spoofing.")
         }
         if (dkimFound.length() == 0) findings.put("Nenhum seletor DKIM comum encontrado (o dominio pode usar um seletor nao padrao).")
+
+        // MTA-STS (forca TLS no SMTP de entrada): registro TXT + policy em /.well-known/.
+        val mtaStsTxt = txt("_mta-sts.$domain").firstOrNull { it.startsWith("v=STSv1", true) } ?: ""
+        var mtaStsPolicy = ""
+        if (mtaStsTxt.isNotEmpty()) {
+            try {
+                val (code, body) = httpGet("https://mta-sts.$domain/.well-known/mta-sts.txt", 10000)
+                if (code == 200) mtaStsPolicy = body.trim()
+            } catch (_: Exception) {
+            }
+        } else {
+            findings.put("Sem MTA-STS: e-mails de entrada podem ser entregues via SMTP sem TLS obrigatorio (downgrade/MITM).")
+        }
+
+        // BIMI (logo de marca no cliente de e-mail; so costuma funcionar com DMARC forte).
+        val bimiTxt = txt("default._bimi.$domain").firstOrNull { it.startsWith("v=BIMI1", true) } ?: ""
+
         val spfArr = JSONArray(); spfRecords.forEach { spfArr.put(it) }
         val dmarcArr = JSONArray(); dmarcRecords.forEach { dmarcArr.put(it) }
         return JSONObject().apply {
             put("domain", domain); put("spf", spfArr); put("dmarc", dmarcArr)
             put("dkim_selectors", dkimFound); put("findings", findings)
+            put("mta_sts_record", mtaStsTxt); put("mta_sts_policy", mtaStsPolicy)
+            put("bimi_record", bimiTxt)
         }
     }
 
@@ -2610,6 +2649,386 @@ class NativeBridge(private val webView: WebView) {
         return JSONObject().apply {
             put("running", DnsMonitorVpnService.isRunning)
             put("log", DnsMonitorVpnService.snapshot())
+        }
+    }
+
+    // -------------------------------------------------------- RDAP / ASN (BGPView)
+    // Dado um IP, dominio ou ASN (ex.: AS13335), devolve o dono oficial do bloco
+    // de IP e, no caso de ASN, TODOS os blocos (CIDR) que esse provedor possui -
+    // util pra mapear a infraestrutura completa de uma hospedagem/empresa.
+    private fun rdap(p: JSONObject): JSONObject {
+        val raw = cleanHost(p.optString("query"))
+        if (raw.isEmpty()) throw IllegalArgumentException("Informe um IP, dominio ou ASN (ex.: AS13335).")
+        val asnNum = when {
+            Regex("(?i)^AS\\d+$").matches(raw) -> raw.drop(2).toIntOrNull()
+            Regex("^\\d+$").matches(raw) -> raw.toIntOrNull()
+            else -> null
+        }
+        val result = JSONObject().apply { put("query", raw) }
+        val prefixes = JSONArray()
+
+        if (asnNum != null) {
+            val (c1, b1) = httpGet("https://api.bgpview.io/asn/$asnNum", 12000)
+            val j1 = try { JSONObject(b1).optJSONObject("data") } catch (_: Exception) { null }
+            if (c1 != 200 || j1 == null) throw IllegalStateException("ASN AS$asnNum nao encontrado.")
+            result.put("asn", asnNum)
+            result.put("name", j1.optString("name"))
+            result.put("description", j1.optString("description_short"))
+            result.put("country", j1.optString("country_code"))
+            j1.optJSONObject("rir_allocation")?.let { rir ->
+                result.put("rir", rir.optString("rir_name"))
+                result.put("allocated", rir.optString("date_allocated"))
+            }
+            try {
+                val (_, b2) = httpGet("https://api.bgpview.io/asn/$asnNum/prefixes", 15000)
+                val j2 = JSONObject(b2).optJSONObject("data")
+                for (key in listOf("ipv4_prefixes", "ipv6_prefixes")) {
+                    j2?.optJSONArray(key)?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val pre = arr.getJSONObject(i)
+                            prefixes.put(JSONObject().apply {
+                                put("prefix", pre.optString("prefix"))
+                                put("name", pre.optString("name"))
+                                put("country", pre.optString("country_code"))
+                            })
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        } else {
+            val ip = try { InetAddress.getByName(raw).hostAddress ?: raw } catch (_: Exception) { raw }
+            result.put("ip", ip)
+            val (c, b) = httpGet("https://api.bgpview.io/ip/$ip", 12000)
+            val j = try { JSONObject(b).optJSONObject("data") } catch (_: Exception) { null }
+            if (c != 200 || j == null) throw IllegalStateException("Sem dados RDAP/BGP para $ip.")
+            j.optJSONObject("rir_allocation")?.let { rir ->
+                result.put("rir", rir.optString("rir_name"))
+                result.put("allocated", rir.optString("date_allocated"))
+            }
+            var bestAsn: JSONObject? = null
+            j.optJSONArray("prefixes")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val pre = arr.getJSONObject(i)
+                    val asnObj = pre.optJSONObject("asn")
+                    prefixes.put(JSONObject().apply {
+                        put("prefix", pre.optString("prefix"))
+                        put("name", pre.optString("name"))
+                        put("description", pre.optString("description"))
+                        put("country", pre.optString("country_code"))
+                        put("asn", asnObj?.optInt("asn") ?: 0)
+                        put("asn_name", asnObj?.optString("name") ?: "")
+                    })
+                    if (bestAsn == null) bestAsn = asnObj
+                }
+            }
+            bestAsn?.let {
+                result.put("asn", it.optInt("asn"))
+                result.put("name", it.optString("name"))
+                result.put("description", it.optString("description"))
+                result.put("country", it.optString("country_code"))
+            }
+        }
+        result.put("prefixes", prefixes)
+        return result
+    }
+
+    // --------------------------------------------------- Vazamentos (HaveIBeenPwned)
+    // Exige chave de API gratuita do proprio usuario (haveibeenpwned.com/API/Key);
+    // a chave so e usada no header da requisicao a HIBP, nunca armazenada por nos.
+    private fun breach(p: JSONObject): JSONObject {
+        val email = p.optString("email").trim()
+        if (email.isEmpty()) throw IllegalArgumentException("Informe um e-mail.")
+        val apiKey = p.optString("apiKey").trim()
+        if (apiKey.isEmpty()) {
+            throw IllegalArgumentException(
+                "Essa consulta exige uma chave de API gratuita da HaveIBeenPwned " +
+                    "(haveibeenpwned.com/API/Key). Cole-a no campo de chave."
+            )
+        }
+        val enc = java.net.URLEncoder.encode(email, "UTF-8")
+        val conn = openConn("https://haveibeenpwned.com/api/v3/breachedaccount/$enc?truncateResponse=false")
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 12000
+        conn.readTimeout = 12000
+        conn.setRequestProperty("hibp-api-key", apiKey)
+        conn.setRequestProperty("User-Agent", "PenToolkit/1.0")
+        val code = conn.responseCode
+        val body = try {
+            (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes()?.toString(Charsets.UTF_8) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        conn.disconnect()
+        return when (code) {
+            200 -> {
+                val arr = JSONArray(body)
+                val breaches = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val b = arr.getJSONObject(i)
+                    breaches.put(JSONObject().apply {
+                        put("name", b.optString("Name"))
+                        put("date", b.optString("BreachDate"))
+                        put("count", b.optLong("PwnCount"))
+                        put("classes", b.optJSONArray("DataClasses") ?: JSONArray())
+                        put("description", b.optString("Description").replace(Regex("<[^>]+>"), ""))
+                    })
+                }
+                JSONObject().apply { put("email", email); put("found", true); put("breaches", breaches) }
+            }
+            404 -> JSONObject().apply { put("email", email); put("found", false); put("breaches", JSONArray()) }
+            401 -> throw IllegalStateException("Chave de API da HIBP invalida.")
+            429 -> throw IllegalStateException("Limite de taxa da HIBP excedido, tente de novo em alguns segundos.")
+            else -> throw IllegalStateException("HIBP retornou HTTP $code.")
+        }
+    }
+
+    // -------------------------------------------- Senha vazada (k-anonymity, sem chave)
+    // So o prefixo de 5 chars do SHA1 da senha sai do aparelho (modelo k-anonymity
+    // da propria HIBP) - a senha completa e o hash completo nunca sao enviados.
+    private fun pwpwned(p: JSONObject): JSONObject {
+        val pass = p.optString("password")
+        if (pass.isEmpty()) throw IllegalArgumentException("Informe uma senha para verificar.")
+        val sha1 = MessageDigest.getInstance("SHA-1").digest(pass.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02X".format(it) }
+        val prefix = sha1.substring(0, 5)
+        val suffix = sha1.substring(5)
+        val (code, body) = httpGet("https://api.pwnedpasswords.com/range/$prefix", 10000)
+        if (code != 200) throw IllegalStateException("Falha ao consultar Pwned Passwords (HTTP $code).")
+        var count = 0
+        for (line in body.lines()) {
+            val parts = line.trim().split(":")
+            if (parts.size == 2 && parts[0].equals(suffix, ignoreCase = true)) {
+                count = parts[1].toIntOrNull() ?: 0
+                break
+            }
+        }
+        return JSONObject().apply { put("breached", count > 0); put("count", count) }
+    }
+
+    // ---------------------------------------------------------------- Favicon Hash
+    // Replica o algoritmo do Shodan (http.favicon.hash): MurmurHash3 x86_32 sobre
+    // o favicon re-codificado em base64 no formato do Python (76 chars/linha).
+    private fun favicon(p: JSONObject): JSONObject {
+        var url = p.optString("url").trim()
+        if (url.isEmpty()) throw IllegalArgumentException("URL nao informada.")
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://$url"
+        val base = URL(url)
+        val port = if (base.port != -1 && base.port != base.defaultPort) ":${base.port}" else ""
+        val favUrl = "${base.protocol}://${base.host}$port/favicon.ico"
+        val conn = openConn(favUrl)
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 10000
+        conn.readTimeout = 10000
+        conn.setRequestProperty("User-Agent", "PenToolkit/1.0")
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.disconnect()
+            throw IllegalStateException("favicon.ico nao encontrado (HTTP $code).")
+        }
+        val bytes = conn.inputStream.readBytes()
+        conn.disconnect()
+        if (bytes.isEmpty()) throw IllegalStateException("favicon.ico vazio.")
+        val hash = murmur3_32(pythonBase64Encode(bytes).toByteArray(Charsets.US_ASCII))
+        return JSONObject().apply { put("url", favUrl); put("size", bytes.size); put("mmh3", hash) }
+    }
+
+    private fun pythonBase64Encode(data: ByteArray): String {
+        val b64 = java.util.Base64.getEncoder().encodeToString(data)
+        val sb = StringBuilder()
+        var i = 0
+        while (i < b64.length) {
+            val end = minOf(i + 76, b64.length)
+            sb.append(b64, i, end)
+            sb.append('\n')
+            i = end
+        }
+        return sb.toString()
+    }
+
+    private fun murmur3_32(data: ByteArray, seed: Int = 0): Int {
+        val c1 = 0xcc9e2d51.toInt()
+        val c2 = 0x1b873593.toInt()
+        var h = seed
+        var i = 0
+        val nblocks = data.size / 4
+        repeat(nblocks) {
+            var k = (data[i].toInt() and 0xff) or
+                ((data[i + 1].toInt() and 0xff) shl 8) or
+                ((data[i + 2].toInt() and 0xff) shl 16) or
+                ((data[i + 3].toInt() and 0xff) shl 24)
+            i += 4
+            k *= c1
+            k = (k shl 15) or (k ushr 17)
+            k *= c2
+            h = h xor k
+            h = (h shl 13) or (h ushr 19)
+            h = h * 5 + 0xe6546b64.toInt()
+        }
+        var k1 = 0
+        val tail = data.size and 3
+        if (tail == 3) k1 = k1 xor ((data[i + 2].toInt() and 0xff) shl 16)
+        if (tail >= 2) k1 = k1 xor ((data[i + 1].toInt() and 0xff) shl 8)
+        if (tail >= 1) {
+            k1 = k1 xor (data[i].toInt() and 0xff)
+            k1 *= c1
+            k1 = (k1 shl 15) or (k1 ushr 17)
+            k1 *= c2
+            h = h xor k1
+        }
+        h = h xor data.size
+        h = h xor (h ushr 16)
+        h *= 0x85ebca6b.toInt()
+        h = h xor (h ushr 13)
+        h *= 0xc2b2ae35.toInt()
+        h = h xor (h ushr 16)
+        return h
+    }
+
+    // --------------------------------------------------- Bibliotecas JS vulneraveis
+    // Heuristica estilo Retire.js: detecta nome+versao de libs JS comuns (pelo nome
+    // do arquivo ou banner no topo do corpo) e compara com um historico pequeno de
+    // CVEs conhecidas. Deteccao best-effort, igual a qualquer scanner desse tipo.
+    private val jsLibPatterns = linkedMapOf(
+        "jquery" to Regex("""(?i)jquery[.\-]?v?(\d+\.\d+\.\d+)"""),
+        "bootstrap" to Regex("""(?i)bootstrap[^\n]{0,30}?v?(\d+\.\d+\.\d+)"""),
+        "angular" to Regex("""(?i)angularjs\s+v?(\d+\.\d+\.\d+)"""),
+        "lodash" to Regex("""(?i)lodash[^\n]{0,20}?v?(\d+\.\d+\.\d+)"""),
+        "moment" to Regex("""(?i)moment\.js[^\n]{0,20}?version\s+(\d+\.\d+\.\d+)"""),
+        "handlebars" to Regex("""(?i)handlebars[^\n]{0,20}?v?(\d+\.\d+\.\d+)""")
+    )
+    private val jsVulnDb = listOf(
+        Triple("jquery", "3.5.0", "XSS via jQuery.html()/.append() em versoes < 3.5.0 (CVE-2020-11022/11023)."),
+        Triple("bootstrap", "4.3.1", "XSS em tooltip/popover/affix/collapse em versoes antigas (CVE-2018-14040/41/42)."),
+        Triple("angular", "1.6.3", "Sandbox bypass / XSS em AngularJS anterior a 1.6.3."),
+        Triple("lodash", "4.17.12", "Prototype pollution em lodash anterior a 4.17.12 (CVE-2019-10744)."),
+        Triple("moment", "2.29.4", "ReDoS em moment.js anterior a 2.29.4 (CVE-2022-31129)."),
+        Triple("handlebars", "4.7.7", "RCE / prototype pollution em Handlebars anterior a 4.7.7 (CVE-2021-23369/23383).")
+    )
+    private fun versionLt(a: String, b: String): Boolean {
+        val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = b.split(".").map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { 0 }
+            val y = pb.getOrElse(i) { 0 }
+            if (x != y) return x < y
+        }
+        return false
+    }
+
+    private fun libscan(p: JSONObject): JSONObject {
+        var url = p.optString("url").trim()
+        if (url.isEmpty()) throw IllegalArgumentException("URL nao informada.")
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://$url"
+        val (_, html) = httpGet(url, 15000, "Mozilla/5.0 (PenToolkit)")
+        val base = URL(url)
+        val jsFiles = sortedSetOf<String>()
+        Regex("""(?i)<script[^>]+src\s*=\s*["']([^"']+)""").findAll(html).forEach {
+            absolutize(base, it.groupValues[1])?.let { u -> jsFiles.add(u) }
+        }
+        val found = JSONArray()
+        val checked = mutableSetOf<String>()
+        for (jsUrl in jsFiles.take(15)) {
+            for ((lib, re) in jsLibPatterns) {
+                if (lib in checked) continue
+                var version = re.find(jsUrl)?.groupValues?.get(1)
+                if (version == null) {
+                    try {
+                        val (_, body) = httpGet(jsUrl, 8000)
+                        version = re.find(body.take(600))?.groupValues?.get(1)
+                    } catch (_: Exception) {
+                    }
+                }
+                if (version != null) {
+                    checked.add(lib)
+                    val vulnEntry = jsVulnDb.find { it.first == lib }
+                    val vulnerable = vulnEntry != null && versionLt(version, vulnEntry.second)
+                    found.put(JSONObject().apply {
+                        put("lib", lib); put("version", version); put("file", jsUrl)
+                        put("vulnerable", vulnerable)
+                        put("note", if (vulnerable) vulnEntry!!.third else "Sem vulnerabilidade conhecida nesta lista para essa versao.")
+                    })
+                }
+            }
+        }
+        return JSONObject().apply { put("url", url); put("libs", found) }
+    }
+
+    // ------------------------------------------ security.txt / robots.txt / sitemap
+    private fun wellknown(p: JSONObject): JSONObject {
+        val domain = cleanDomain(p.optString("domain"))
+        val origin = "https://$domain"
+        val result = JSONObject().apply { put("domain", domain) }
+
+        var secBody = ""
+        try {
+            val (c1, b1) = httpGet("$origin/.well-known/security.txt", 10000)
+            secBody = if (c1 == 200) b1 else ""
+            if (secBody.isBlank()) {
+                val (c2, b2) = httpGet("$origin/security.txt", 10000)
+                if (c2 == 200) secBody = b2
+            }
+        } catch (_: Exception) {
+        }
+        val secFields = JSONObject()
+        if (secBody.isNotBlank()) {
+            Regex("""(?im)^(Contact|Expires|Encryption|Policy|Acknowledgments|Preferred-Languages|Canonical|Hiring):\s*(.+)$""")
+                .findAll(secBody).forEach { m -> secFields.put(m.groupValues[1], m.groupValues[2].trim()) }
+        }
+        result.put("security_txt", secFields)
+
+        val disallow = JSONArray()
+        val sitemaps = sortedSetOf<String>()
+        try {
+            val (c, b) = httpGet("$origin/robots.txt", 10000)
+            if (c == 200) {
+                b.lines().forEach { line ->
+                    val l = line.trim()
+                    if (l.startsWith("Disallow:", true)) disallow.put(l.substringAfter(":").trim())
+                    if (l.startsWith("Sitemap:", true)) sitemaps.add(l.substringAfter(":").trim())
+                }
+            }
+        } catch (_: Exception) {
+        }
+        result.put("robots_disallow", disallow)
+
+        if (sitemaps.isEmpty()) sitemaps.add("$origin/sitemap.xml")
+        val urls = JSONArray()
+        for (sm in sitemaps.take(3)) {
+            try {
+                val (c, b) = httpGet(sm, 12000)
+                if (c == 200) Regex("""(?i)<loc>\s*([^<\s]+)\s*</loc>""").findAll(b).forEach { urls.put(it.groupValues[1]) }
+            } catch (_: Exception) {
+            }
+            if (urls.length() > 300) break
+        }
+        result.put("sitemap_urls", urls)
+        return result
+    }
+
+    // --------------------------------------------------------------------- IPv6 Scan
+    private fun ipv6scan(p: JSONObject): JSONObject {
+        val host = cleanHost(p.optString("host"))
+        if (host.isEmpty()) throw IllegalArgumentException("Host nao informado.")
+        val addrs = try {
+            InetAddress.getAllByName(host)
+        } catch (e: UnknownHostException) {
+            throw IllegalArgumentException("Nao foi possivel resolver '$host'.")
+        }
+        val v6 = addrs.filterIsInstance<java.net.Inet6Address>().mapNotNull { it.hostAddress }.filter { it.isNotEmpty() }
+        if (v6.isEmpty()) {
+            return JSONObject().apply { put("host", host); put("ipv6_addresses", JSONArray()); put("open_ports", JSONArray()) }
+        }
+        val target = v6.first()
+        val ports = parsePorts(p.optString("ports")) ?: commonPorts.keys.sorted()
+        val open = JSONArray()
+        ports.map { port -> pool.submit<JSONObject?> { scanPort(target, port) } }
+            .mapNotNull { it.get() }.sortedBy { it.getInt("port") }.forEach { open.put(it) }
+        return JSONObject().apply {
+            put("host", host)
+            put("ipv6_addresses", JSONArray().also { a -> v6.forEach { a.put(it) } })
+            put("ip", target)
+            put("open_ports", open)
         }
     }
 

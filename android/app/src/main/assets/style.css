@@ -40,14 +40,83 @@ body {
 .brand h1 { font-size: 18px; letter-spacing: .5px; }
 .brand small { color: var(--muted); font-size: 11px; text-transform: uppercase; }
 
-#tool-select {
+/* Botao que abre a arvore de ferramentas */
+.tool-trigger {
   width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
   background: var(--panel2);
   border: 1px solid var(--border);
   color: var(--text);
   padding: 12px;
   border-radius: 10px;
   font-size: 15px;
+  text-align: left;
+}
+.tool-trigger .tt-trigger-chev { color: var(--muted); font-size: 13px; }
+
+/* Arvore de ferramentas estilo gerenciador de arquivos (categorias colapsaveis) */
+.tool-tree-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .6);
+  z-index: 50;
+  display: none;
+}
+.tool-tree-overlay.open { display: block; }
+.tool-tree {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  width: 86%;
+  max-width: 320px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: 8px 0 24px;
+}
+.tool-tree-title {
+  padding: 16px 16px 10px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: .6px;
+  color: var(--muted);
+}
+.tt-cat-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+.tt-cat-head:active { background: var(--panel2); }
+.tt-cat-head .tt-icon { font-size: 16px; width: 20px; text-align: center; }
+.tt-cat-head .tt-chev {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  transition: transform .15s ease;
+}
+.tt-cat.open > .tt-cat-head .tt-chev { transform: rotate(90deg); }
+.tt-cat-body { display: none; }
+.tt-cat.open .tt-cat-body { display: block; }
+.tt-item {
+  padding: 10px 16px 10px 46px;
+  font-size: 13.5px;
+  color: var(--muted);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+.tt-item:active { background: var(--panel2); }
+.tt-item.active {
+  color: var(--accent);
+  border-left-color: var(--accent);
+  background: var(--panel2);
+  font-weight: 600;
 }
 
 /* Main */

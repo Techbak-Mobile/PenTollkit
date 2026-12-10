@@ -34,13 +34,108 @@ window.__penResolve = function (id, payload) {
   cb(obj);
 };
 
-// ============================================================ Navegação
-const toolSelect = document.getElementById("tool-select");
-toolSelect.addEventListener("change", () => {
+// ============================================================ Navegação (arvore categorizada)
+const TOOL_TREE = [
+  { cat: "Recon / OSINT", icon: "&#128270;", items: [
+    ["dorks", "Google Dorks"],
+    ["dns", "DNS / WHOIS"],
+    ["ipinfo", "IP Info"],
+    ["rdap", "RDAP / ASN"],
+    ["osint", "Coleta OSINT"],
+    ["crawl", "Crawler + JS"],
+    ["userhunt", "Caça Username"],
+    ["cve", "CVE Search"],
+    ["breach", "Vazamentos (HIBP)"],
+  ]},
+  { cat: "Rede", icon: "&#127760;", items: [
+    ["portscan", "Port Scanner"],
+    ["lan", "Rede Local"],
+    ["ble", "Bluetooth Recon"],
+    ["vpnmonitor", "Monitor de Tráfego"],
+  ]},
+  { cat: "Wireless", icon: "&#128246;", items: [
+    ["wifi", "WiFi Recon"],
+    ["wificrack", "WiFi Crack"],
+  ]},
+  { cat: "Testes Web", icon: "&#129514;", items: [
+    ["headers", "HTTP Headers"],
+    ["subdomain", "Subdomínios"],
+    ["dirscan", "Directory Scan"],
+    ["webtest", "Testes Web"],
+  ]},
+  { cat: "Ferramentas", icon: "&#128296;", items: [
+    ["repeater", "HTTP Repeater"],
+    ["netcat", "Netcat"],
+    ["fuzzer", "Fuzzer"],
+  ]},
+  { cat: "Brute / Crack", icon: "&#128274;", items: [
+    ["brute", "Brute / SQLi / Hash"],
+  ]},
+  { cat: "Mobile", icon: "&#128241;", items: [
+    ["apk", "Analisador de APK"],
+  ]},
+  { cat: "Payloads / Encoders", icon: "&#129522;", items: [
+    ["jwt", "JWT / Encoder"],
+    ["payloads", "Payloads"],
+    ["utils", "Utilidades"],
+  ]},
+  { cat: "Forense", icon: "&#128269;", items: [
+    ["forense", "Forense / OSINT+"],
+  ]},
+  { cat: "Relatório", icon: "&#128203;", items: [
+    ["report", "Relatório"],
+  ]},
+];
+
+let currentTool = "dorks";
+
+function buildToolTree() {
+  const body = document.getElementById("tool-tree-body");
+  let html = "";
+  TOOL_TREE.forEach((cat, ci) => {
+    const hasActive = cat.items.some(([id]) => id === currentTool);
+    html += `<div class="tt-cat${hasActive ? " open" : ""}" data-ci="${ci}">
+      <div class="tt-cat-head" onclick="toggleToolCat(${ci})">
+        <span class="tt-icon">${cat.icon}</span><span>${escapeHtml(cat.cat)}</span>
+        <span class="tt-chev">&#9656;</span>
+      </div>
+      <div class="tt-cat-body">`;
+    for (const [id, label] of cat.items) {
+      html += `<div class="tt-item${id === currentTool ? " active" : ""}" data-tool="${id}" onclick="selectTool('${id}')">${escapeHtml(label)}</div>`;
+    }
+    html += `</div></div>`;
+  });
+  body.innerHTML = html;
+}
+
+function toggleToolCat(ci) {
+  const el = document.querySelector(`.tt-cat[data-ci="${ci}"]`);
+  if (el) el.classList.toggle("open");
+}
+
+function toggleToolTree() {
+  document.getElementById("tool-tree-overlay").classList.toggle("open");
+}
+function closeToolTree() {
+  document.getElementById("tool-tree-overlay").classList.remove("open");
+}
+
+function selectTool(id) {
+  currentTool = id;
   document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-  document.getElementById("view-" + toolSelect.value).classList.add("active");
-  if (toolSelect.value === "report") renderReport();
-});
+  document.getElementById("view-" + id).classList.add("active");
+  document.querySelectorAll(".tt-item").forEach(it => it.classList.toggle("active", it.dataset.tool === id));
+  for (const cat of TOOL_TREE) {
+    if (cat.items.some(([itId]) => itId === id)) {
+      document.getElementById("tool-trigger-label").innerHTML = cat.items.find(([itId]) => itId === id)[1];
+      break;
+    }
+  }
+  closeToolTree();
+  if (id === "report") renderReport();
+}
+
+buildToolTree();
 
 // ============================================================ Helpers
 function loading(el) { el.innerHTML = '<div class="msg info"><span class="spinner"></span>Executando...</div>'; }
@@ -388,6 +483,29 @@ async function runPortscan() {
   out.innerHTML = html;
 }
 
+async function runIpv6scan() {
+  const out = document.getElementById("ps-out");
+  const host = document.getElementById("ps-host").value.trim();
+  if (!host) return error(out, "Informe um host.");
+  loading(out);
+  const r = await nativeCall("ipv6scan", { host, ports: document.getElementById("ps-ports").value.trim() });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("IPv6 Scan", d.host, d);
+  if (!d.ipv6_addresses.length) return out.innerHTML = `<div class="msg info">${escapeHtml(d.host)} não possui endereço IPv6 (AAAA).</div>`;
+  let html = `<div class="card"><div class="kv"><b>Host:</b> ${escapeHtml(d.host)}<br><b>IPv6:</b> ${escapeHtml(d.ip)}<br><b>Abertas:</b> ${d.open_ports.length}</div>
+    ${listCard("Todos os endereços IPv6", d.ipv6_addresses)}
+  </div>`;
+  if (d.open_ports.length) {
+    html += "<table><thead><tr><th>Porta</th><th>Serviço</th><th>Banner</th></tr></thead><tbody>";
+    for (const p of d.open_ports) html += `<tr><td><span class="badge ok">${p.port}</span></td><td>${escapeHtml(p.service)}</td><td>${escapeHtml(p.banner || "-")}</td></tr>`;
+    html += "</tbody></table>";
+  } else {
+    html += '<div class="msg info">Nenhuma porta aberta sobre IPv6.</div>';
+  }
+  out.innerHTML = html;
+}
+
 // ============================================================ DNS / WHOIS
 async function runDns() {
   const out = document.getElementById("dns-out");
@@ -427,6 +545,8 @@ async function runSpf() {
   let html = `<div class="card"><h4>SPF</h4>${d.spf.length ? d.spf.map(s => `<div class="kv">${escapeHtml(s)}</div>`).join("") : '<div class="kv"><span class="badge bad">ausente</span></div>'}</div>`;
   html += `<div class="card"><h4>DMARC</h4>${d.dmarc.length ? d.dmarc.map(s => `<div class="kv">${escapeHtml(s)}</div>`).join("") : '<div class="kv"><span class="badge bad">ausente</span></div>'}</div>`;
   html += `<div class="card"><h4>DKIM (seletores comuns)</h4>${d.dkim_selectors.length ? d.dkim_selectors.map(s => `<div class="kv"><b>${escapeHtml(s.selector)}:</b> ${escapeHtml(s.record)}</div>`).join("") : '<div class="kv"><span class="badge">nenhum encontrado</span></div>'}</div>`;
+  html += `<div class="card"><h4>MTA-STS</h4>${d.mta_sts_record ? `<div class="kv">${escapeHtml(d.mta_sts_record)}</div>${d.mta_sts_policy ? `<pre class="raw">${escapeHtml(d.mta_sts_policy)}</pre>` : ""}` : '<div class="kv"><span class="badge bad">ausente</span></div>'}</div>`;
+  html += `<div class="card"><h4>BIMI</h4>${d.bimi_record ? `<div class="kv">${escapeHtml(d.bimi_record)}</div>` : '<div class="kv"><span class="badge">ausente</span></div>'}</div>`;
   if (d.findings.length) {
     html += `<div class="card"><h4>Observações</h4>${d.findings.map(f => `<div class="kv"><span class="badge warn">atenção</span> ${escapeHtml(f)}</div>`).join("")}</div>`;
   }
@@ -656,6 +776,26 @@ async function runOsint() {
   out.innerHTML = html;
 }
 
+async function runWellknown() {
+  const out = document.getElementById("osint-out");
+  const domain = document.getElementById("osint-domain").value.trim();
+  if (!domain) return error(out, "Informe um domínio.");
+  loading(out);
+  const r = await nativeCall("wellknown", { domain });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("security.txt/Sitemap", domain, d);
+  let html = "";
+  const sec = d.security_txt || {};
+  const secKeys = Object.keys(sec);
+  html += `<div class="card"><h4>security.txt</h4>${secKeys.length
+    ? secKeys.map(k => `<div class="kv"><b>${escapeHtml(k)}:</b> ${escapeHtml(sec[k])}</div>`).join("")
+    : '<div class="kv"><span class="badge">não encontrado</span></div>'}</div>`;
+  html += listCard("robots.txt — Disallow", d.robots_disallow);
+  html += listCard("Sitemap — URLs", d.sitemap_urls, { link: true });
+  out.innerHTML = html;
+}
+
 // ============================================================ IP Info (multi-fonte)
 async function runIpinfo() {
   const out = document.getElementById("ipinfo-out");
@@ -673,6 +813,7 @@ async function runIpinfo() {
     <div class="kv"><b>Datacenter / VPS / cloud provável:</b> <span class="badge ${h.likely_datacenter ? "bad" : "ok"}">${h.likely_datacenter ? "SIM" : "não detectado"}</span></div>
     ${h.provider_guess ? `<div class="kv"><b>Provedor provável:</b> ${escapeHtml(h.provider_guess)}</div>` : ""}
     ${h.proxy_or_vpn ? `<div class="kv"><span class="badge warn">Proxy/VPN sinalizado por alguma fonte</span></div>` : ""}
+    ${h.tor_exit ? `<div class="kv"><span class="badge bad">Nó Tor conhecido (onionoo)</span></div>` : ""}
     ${d.divergent_location ? `<div class="kv"><span class="badge warn">&#9888; As fontes divergem quanto à localização (normal, cada uma usa base própria)</span></div>` : ""}
     ${(h.reasons || []).map(rs => `<div class="kv" style="color:var(--muted)">&bull; ${escapeHtml(rs)}</div>`).join("")}
   </div>`;
@@ -689,6 +830,63 @@ async function runIpinfo() {
       ${s.org ? `<div class="kv"><b>Org:</b> ${escapeHtml(s.org)}</div>` : ""}
       ${s.asn ? `<div class="kv"><b>ASN:</b> ${escapeHtml(s.asn)}</div>` : ""}
       ${s.reverse ? `<div class="kv"><b>rDNS:</b> ${escapeHtml(s.reverse)}</div>` : ""}
+    </div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ RDAP / ASN
+async function runRdap() {
+  const out = document.getElementById("rdap-out");
+  const q = document.getElementById("rdap-q").value.trim();
+  if (!q) return error(out, "Informe um IP, domínio ou ASN.");
+  loading(out);
+  const r = await nativeCall("rdap", { query: q });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("RDAP/ASN", d.ip || ("AS" + d.asn) || d.query, d);
+  let html = `<div class="card"><h4>Registro</h4>
+    ${d.ip ? `<div class="kv"><b>IP:</b> ${escapeHtml(d.ip)}</div>` : ""}
+    ${d.asn ? `<div class="kv"><b>ASN:</b> AS${d.asn}</div>` : ""}
+    ${d.name ? `<div class="kv"><b>Nome:</b> ${escapeHtml(d.name)}</div>` : ""}
+    ${d.description ? `<div class="kv"><b>Descrição:</b> ${escapeHtml(d.description)}</div>` : ""}
+    ${d.country ? `<div class="kv"><b>País:</b> ${escapeHtml(d.country)}</div>` : ""}
+    ${d.rir ? `<div class="kv"><b>RIR:</b> ${escapeHtml(d.rir)}</div>` : ""}
+    ${d.allocated ? `<div class="kv"><b>Alocado em:</b> ${escapeHtml(d.allocated)}</div>` : ""}
+  </div>`;
+  if (d.prefixes && d.prefixes.length) {
+    html += `<div class="card"><h4>Blocos de IP (${d.prefixes.length})</h4>`;
+    for (const pre of d.prefixes) {
+      html += `<div class="kv copyable" onclick='copy(${JSON.stringify(pre.prefix)})'>
+        <b>${escapeHtml(pre.prefix)}</b> ${pre.country ? `<span class="badge">${escapeHtml(pre.country)}</span>` : ""}
+        ${pre.name || pre.description ? `<br><span style="color:var(--muted);font-size:12px">${escapeHtml(pre.name || pre.description)}</span>` : ""}
+      </div>`;
+    }
+    html += "</div>";
+  } else {
+    html += '<div class="msg info">Nenhum bloco de IP retornado.</div>';
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ Vazamentos (HIBP)
+async function runBreach() {
+  const out = document.getElementById("breach-out");
+  const email = document.getElementById("breach-email").value.trim();
+  const apiKey = document.getElementById("breach-key").value.trim();
+  if (!email) return error(out, "Informe um e-mail.");
+  loading(out);
+  const r = await nativeCall("breach", { email, apiKey });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Vazamentos (HIBP)", email, { email: d.email, found: d.found, count: (d.breaches || []).length });
+  if (!d.found) return out.innerHTML = `<div class="msg info">&#9989; Nenhum vazamento conhecido para ${escapeHtml(email)}.</div>`;
+  let html = `<div class="msg info"><span class="badge bad">${d.breaches.length}</span> vazamento(s) encontrado(s) para ${escapeHtml(email)}:</div>`;
+  for (const b of d.breaches) {
+    html += `<div class="card">
+      <div class="kv"><b style="color:var(--text)">${escapeHtml(b.name)}</b> <span style="color:var(--muted)">(${escapeHtml(b.date)})</span></div>
+      <div class="kv">${escapeHtml(b.description).slice(0, 300)}</div>
+      <div class="kv"><b>Dados expostos:</b> ${(b.classes || []).map(c => `<span class="badge warn">${escapeHtml(c)}</span>`).join(" ")}</div>
     </div>`;
   }
   out.innerHTML = html;
@@ -980,6 +1178,44 @@ async function runSsrfCloud() {
     html += `<div class="card"><div class="kv"><span class="badge bad">SSRF confirmado</span> parâmetro <b>${escapeHtml(f.param)}</b> → ${escapeHtml(f.cloud)}</div>
       <div class="kv">Payload: ${escapeHtml(f.payload)}</div>
       <pre class="raw">${escapeHtml(f.preview)}</pre></div>`;
+  }
+  out.innerHTML = html;
+}
+
+// ============================================================ Favicon Hash (Shodan-like)
+async function runFavicon() {
+  const out = document.getElementById("wt-out");
+  const url = wtUrl(); if (!url) return error(out, "Informe uma URL.");
+  loading(out);
+  const r = await nativeCall("favicon", { url });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Favicon Hash", d.url, d);
+  out.innerHTML = `<div class="card"><h4>Favicon</h4>
+    <div class="kv"><b>URL:</b> ${escapeHtml(d.url)}</div>
+    <div class="kv"><b>Tamanho:</b> ${d.size} bytes</div>
+    <div class="kv"><b>mmh3 hash:</b> <span class="copyable" onclick='copy(${JSON.stringify(String(d.mmh3))})' style="color:var(--accent)">${d.mmh3}</span></div>
+    <div class="kv" style="color:var(--muted);font-size:12px">Compatível com o campo http.favicon.hash do Shodan — pesquise <code>http.favicon.hash:${d.mmh3}</code> pra achar outras instâncias da mesma aplicação.</div>
+  </div>`;
+}
+
+// ============================================================ Libs JS vulneráveis
+async function runLibscan() {
+  const out = document.getElementById("wt-out");
+  const url = wtUrl(); if (!url) return error(out, "Informe uma URL.");
+  loading(out);
+  const r = await nativeCall("libscan", { url });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Libs JS", d.url, d);
+  if (!d.libs.length) return out.innerHTML = '<div class="msg info">Nenhuma biblioteca JS conhecida identificada (detecção best-effort, pode haver falso-negativo).</div>';
+  let html = "";
+  for (const lib of d.libs) {
+    const cls = lib.vulnerable ? "bad" : "ok";
+    html += `<div class="card"><div class="kv"><span class="badge ${cls}">${lib.vulnerable ? "possivelmente vulnerável" : "sem CVE conhecida"}</span> <b>${escapeHtml(lib.lib)} v${escapeHtml(lib.version)}</b></div>
+      <div class="kv" style="color:var(--muted)">${escapeHtml(lib.note)}</div>
+      <div class="kv" style="font-size:12px"><a class="mini" href="${lib.file}" target="_blank" rel="noopener">${escapeHtml(lib.file)}</a></div>
+    </div>`;
   }
   out.innerHTML = html;
 }
@@ -1550,6 +1786,20 @@ function htmlDecode(s) {
   const el = document.createElement("textarea"); el.innerHTML = s; return el.value;
 }
 
+async function runPwpwned() {
+  const out = document.getElementById("u-pwned-out");
+  const password = document.getElementById("u-pwned-pass").value;
+  if (!password) return error(out, "Informe uma senha.");
+  loading(out);
+  const r = await nativeCall("pwpwned", { password });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Senha Vazada", "(senha oculta)", { breached: d.breached, count: d.count });
+  out.innerHTML = d.breached
+    ? `<div class="msg warn">&#9888; Essa senha apareceu em <b>${d.count.toLocaleString("pt-BR")}</b> vazamento(s) conhecido(s). Não a use.</div>`
+    : '<div class="msg info">&#9989; Essa senha não apareceu em nenhum vazamento conhecido pela Pwned Passwords.</div>';
+}
+
 function runEncode(action) {
   const out = document.getElementById("u-enc-out");
   const text = document.getElementById("u-text").value;
@@ -1624,7 +1874,7 @@ function runPassword() {
 }
 
 // Enter dispara acao principal
-const enterMap = { "dork-domain": runDorks, "ps-host": runPortscan, "dns-domain": runDns, "ipinfo-ip": runIpinfo, "hd-url": runHeaders, "sub-domain": runSubdomain, "dir-url": runDirscan, "cve-q": runCve, "osint-domain": runOsint, "crawl-url": runCrawl, "uh-user": runUserhunt, "rp-url": runRepeater, "cred-q": searchCreds, "sq-url": runSqli, "apk-q": runApkList, "xss-url": runXss, "ci-url": runCmdinject, "dt-domain": runDnstwist, "rv-range": runRevdns };
+const enterMap = { "dork-domain": runDorks, "ps-host": runPortscan, "dns-domain": runDns, "ipinfo-ip": runIpinfo, "rdap-q": runRdap, "hd-url": runHeaders, "sub-domain": runSubdomain, "dir-url": runDirscan, "cve-q": runCve, "breach-key": runBreach, "osint-domain": runOsint, "crawl-url": runCrawl, "uh-user": runUserhunt, "rp-url": runRepeater, "cred-q": searchCreds, "sq-url": runSqli, "apk-q": runApkList, "xss-url": runXss, "ci-url": runCmdinject, "dt-domain": runDnstwist, "rv-range": runRevdns, "u-pwned-pass": runPwpwned };
 for (const [id, fn] of Object.entries(enterMap)) {
   const el = document.getElementById(id);
   if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); fn(); } });
