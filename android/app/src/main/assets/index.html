@@ -621,6 +621,29 @@
       </div>
     </section>
 
+    <section class="view" id="view-osintdir">
+      <header><h2>&#127758; Sites OSINT (Diretório de Links)</h2>
+        <p>Mais de 300 sites e ferramentas de OSINT de terceiros, organizados por categoria
+        (baseado na lista pública <a href="https://start.me/p/L1rEYQ/osint4all" target="_blank" rel="noopener">OSINT4ALL</a>).
+        Clicar abre o site no navegador — nenhum deles é acessado por aqui, é só um atalho pronto.
+        Ficaram de fora os geradores de identidade falsa (CPF/CNH/cartão de crédito, SSN etc.),
+        por estarem fora do escopo deste app.</p></header>
+
+      <div class="util-block">
+        <h3>ViewDNS.info — atalhos rápidos</h3>
+        <div class="controls">
+          <input type="text" id="vd-q" placeholder="domínio, IP, ASN, MAC ou URL" autocapitalize="none" autocorrect="off">
+          <button class="run" onclick="runViewDns()">Gerar atalhos</button>
+        </div>
+        <div class="output" id="vd-out"></div>
+      </div>
+
+      <div class="controls">
+        <input type="text" id="osintdir-filter" placeholder="Filtrar por nome ou categoria..." autocapitalize="none" autocorrect="off" oninput="filterOsintDirectory()">
+      </div>
+      <div class="output" id="osintdir-out"></div>
+    </section>
+
     <section class="view" id="view-report">
       <header><h2>&#128203; Relatório do Projeto</h2>
         <p>Os resultados dos módulos são salvos aqui automaticamente. Exporte ou limpe.</p></header>
