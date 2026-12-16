@@ -98,3 +98,7 @@ Ou abra a pasta `android/` no Android Studio e use **Build > Build APK(s)**.
 | ☁️ SSRF Cloud Metadata | Testa parâmetros que aceitam URL contra os endpoints de metadata da AWS/GCP/Azure/Alibaba/DO. |
 | 🔵 Bluetooth Recon | Varredura passiva de dispositivos BLE próximos (endereço, nome, RSSI). |
 | 📡 Monitor de Tráfego (DNS) | VPN local sem root que intercepta e repassa consultas DNS do aparelho, exibindo os domínios consultados. |
+
+## Licença
+
+Distribuído sob a [GNU GPLv3](../LICENSE).
