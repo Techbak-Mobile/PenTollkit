@@ -14,9 +14,15 @@ android/.cxx/
 android/captures/
 *.keystore
 *.jks
+*.p12
+
+# Chave de assinatura e config local do repositorio F-Droid pessoal (NUNCA commitar)
+.fdroid-repo-private/
 
 # APK binário (publicado via GitHub Releases, não versionado no repo)
 *.apk
+# Excecao: APK do repositorio F-Droid pessoal servido via GitHub Pages
+!docs/fdroid/repo/*.apk
 
 # OS / editor
 .DS_Store
