@@ -2352,7 +2352,9 @@ class NativeBridge(private val webView: WebView) {
         val results = JSONArray()
         try {
             snmp.listen()
-            val target = org.snmp4j.CommunityTarget()
+            // CommunityTarget<A> eh generico (snmp4j 3.x) - precisa do witness
+            // explicito, senao o Kotlin nao infere o tipo e o send() abaixo quebra.
+            val target = org.snmp4j.CommunityTarget<org.snmp4j.smi.UdpAddress>()
             target.community = org.snmp4j.smi.OctetString(community)
             target.address = org.snmp4j.smi.UdpAddress("$host/$port")
             target.retries = 1
