@@ -189,6 +189,8 @@ class NativeBridge(private val webView: WebView) {
                     "wellknown" -> wellknown(p)
                     "ipv6scan" -> ipv6scan(p)
                     "deviceaudit" -> deviceAudit()
+                    "smbshares" -> smbShares(p)
+                    "snmpwalk" -> snmpWalk(p)
                     else -> throw IllegalArgumentException("Acao desconhecida: $action")
                 }
                 response.put("ok", true)
@@ -2283,6 +2285,106 @@ class NativeBridge(private val webView: WebView) {
             put("score", score); put("grade", grade)
             put("checks", checks)
             put("self_debuggable", selfDebuggable)
+        }
+    }
+
+    // --------------------------------------------------------- SMB (SMBmap-lite)
+    // jcifs-ng so fala o protocolo de arquivos (SMB1/2/3) - NAO implementa DCE/RPC
+    // (SAMR/LSA), entao nao da pra fazer enumeracao de usuarios/SIDs tipo
+    // Enum4linux/RPCClient/LookupSID de verdade com ela. O que da pra fazer bem
+    // e o que o SMBmap faz: listar shares do host e testar se cada um é acessível
+    // (anonimo ou com credenciais), listando os arquivos do topo de cada um.
+    private fun smbShares(p: JSONObject): JSONObject {
+        val host = cleanHost(p.optString("host"))
+        if (host.isEmpty()) throw IllegalArgumentException("Host nao informado.")
+        val user = p.optString("user").trim()
+        val pass = p.optString("pass")
+        val domain = p.optString("domain").trim()
+
+        val base: jcifs.CIFSContext = jcifs.context.SingletonContext.getInstance()
+        val auth = if (user.isNotEmpty())
+            jcifs.smb.NtlmPasswordAuthenticator(domain.ifEmpty { null }, user, pass)
+        else
+            jcifs.smb.NtlmPasswordAuthenticator("", "", "") // tenta sessao nula/anonima
+        val ctx = base.withCredentials(auth)
+
+        val shareNames: Array<String> = try {
+            jcifs.smb.SmbFile("smb://$host/", ctx).list()
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Falha ao listar shares de '$host': ${e.message}")
+        }
+
+        val shares = JSONArray()
+        for (raw in shareNames) {
+            val shareName = raw.trimEnd('/')
+            if (shareName.isEmpty() || shareName.endsWith("$")) continue // pula shares admin (C$, IPC$...)
+            val entry = JSONObject().apply { put("name", shareName) }
+            try {
+                val shareFile = jcifs.smb.SmbFile("smb://$host/$shareName/", ctx)
+                val files = shareFile.list()
+                entry.put("accessible", true)
+                entry.put("entry_count", files.size)
+                val arr = JSONArray()
+                files.take(50).forEach { arr.put(it) }
+                entry.put("entries", arr)
+            } catch (e: Exception) {
+                entry.put("accessible", false)
+                entry.put("error", e.message ?: "sem acesso")
+            }
+            shares.put(entry)
+        }
+        return JSONObject().apply {
+            put("host", host); put("anonymous", user.isEmpty()); put("shares", shares)
+        }
+    }
+
+    // --------------------------------------------------------------- snmpwalk
+    private fun snmpWalk(p: JSONObject): JSONObject {
+        val host = cleanHost(p.optString("host"))
+        if (host.isEmpty()) throw IllegalArgumentException("Host nao informado.")
+        val community = p.optString("community").ifBlank { "public" }
+        val baseOidStr = p.optString("oid").ifBlank { "1.3.6.1.2.1.1" } // system (sysDescr etc.)
+        val port = p.optInt("port", 161)
+        val useV1 = p.optString("version") == "1"
+
+        val transport = org.snmp4j.transport.DefaultUdpTransportMapping()
+        val snmp = org.snmp4j.Snmp(transport)
+        val results = JSONArray()
+        try {
+            snmp.listen()
+            val target = org.snmp4j.CommunityTarget()
+            target.community = org.snmp4j.smi.OctetString(community)
+            target.address = org.snmp4j.smi.UdpAddress("$host/$port")
+            target.retries = 1
+            target.timeout = 2500
+            target.version = if (useV1) org.snmp4j.mp.SnmpConstants.version1 else org.snmp4j.mp.SnmpConstants.version2c
+
+            val baseOid = org.snmp4j.smi.OID(baseOidStr)
+            var currentOid = baseOid
+            var iterations = 0
+            while (iterations < 300 && results.length() < 500) {
+                iterations++
+                val pdu = org.snmp4j.PDU()
+                pdu.add(org.snmp4j.smi.VariableBinding(currentOid))
+                pdu.type = org.snmp4j.PDU.GETNEXT
+                val event = snmp.send(pdu, target) ?: break
+                val response = event.response
+                    ?: throw IllegalArgumentException("Sem resposta do agente SNMP em '$host:$port' (timeout/community incorreta).")
+                if (response.errorStatus != 0 || response.size() == 0) break
+                val vb = response.get(0)
+                val oid = vb.oid ?: break
+                if (!oid.startsWith(baseOid) || oid == currentOid) break
+                results.put(JSONObject().apply {
+                    put("oid", oid.toString()); put("value", vb.variable.toString())
+                })
+                currentOid = oid
+            }
+        } finally {
+            try { snmp.close() } catch (_: Exception) {
+            }
+        }
+        return JSONObject().apply {
+            put("host", host); put("base_oid", baseOidStr); put("count", results.length()); put("results", results)
         }
     }
 

@@ -53,6 +53,8 @@ const TOOL_TREE = [
     ["lan", "Rede Local"],
     ["ble", "Bluetooth Recon"],
     ["vpnmonitor", "Monitor de Tráfego"],
+    ["smb", "SMB Shares"],
+    ["snmp", "SNMP Walk"],
   ]},
   { cat: "Wireless", icon: "&#128246;", items: [
     ["wifi", "WiFi Recon"],
@@ -1842,6 +1844,56 @@ function nativePickFile(mode) {
     if (!window.PenNative || !window.PenNative.pickFile) { resolve({ ok: false, error: "Ponte indisponível (abra pelo app)." }); delete _pending[id]; return; }
     try { window.PenNative.pickFile(id, mode); } catch (e) { resolve({ ok: false, error: String(e) }); delete _pending[id]; }
   });
+}
+
+// --- SMB Shares (SMBmap-lite) ---
+async function runSmbShares() {
+  const out = document.getElementById("smb-out");
+  const host = document.getElementById("smb-host").value.trim();
+  if (!host) return error(out, "Informe host ou IP.");
+  loading(out);
+  const r = await nativeCall("smbshares", {
+    host,
+    user: document.getElementById("smb-user").value.trim(),
+    pass: document.getElementById("smb-pass").value,
+    domain: document.getElementById("smb-domain").value.trim(),
+  });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("SMB Shares", d.host, { shares: d.shares.length, anonymous: d.anonymous });
+  let html = `<div class="msg info">${escapeHtml(d.host)} — ${d.shares.length} share(s) (sessão ${d.anonymous ? "anônima" : "autenticada"})</div>`;
+  for (const s of d.shares) {
+    html += `<div class="card"><div class="kv"><span class="badge ${s.accessible ? "bad" : "ok"}">${s.accessible ? "acessível" : "sem acesso"}</span> <b>${escapeHtml(s.name)}</b></div>`;
+    if (s.accessible) {
+      html += `<div class="kv" style="color:var(--muted)">${s.entry_count} item(ns) no topo</div>`;
+      for (const e of (s.entries || []).slice(0, 20)) html += `<div class="kv" style="font-size:11px;padding-left:8px">${escapeHtml(e)}</div>`;
+    } else {
+      html += `<div class="kv" style="color:var(--muted);font-size:11px">${escapeHtml(s.error || "")}</div>`;
+    }
+    html += `</div>`;
+  }
+  out.innerHTML = html;
+}
+
+// --- SNMP Walk ---
+async function runSnmpWalk() {
+  const out = document.getElementById("snmp-out");
+  const host = document.getElementById("snmp-host").value.trim();
+  if (!host) return error(out, "Informe host ou IP.");
+  loading(out);
+  const r = await nativeCall("snmpwalk", {
+    host,
+    community: document.getElementById("snmp-community").value.trim(),
+    oid: document.getElementById("snmp-oid").value.trim(),
+    version: document.getElementById("snmp-version").value,
+  });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("SNMP Walk", d.host, { oid: d.base_oid, count: d.count });
+  if (!d.count) return out.innerHTML = '<div class="msg info">Nenhum resultado (community incorreta, SNMP desligado, ou OID sem dados).</div>';
+  let html = `<div class="msg info">${escapeHtml(d.host)} — ${d.count} OID(s) a partir de ${escapeHtml(d.base_oid)}</div>`;
+  for (const r2 of d.results) html += `<div class="kv copyable" onclick='copy(${JSON.stringify(r2.value)})' style="font-size:11px"><span style="color:var(--muted)">${escapeHtml(r2.oid)}</span> = <code>${escapeHtml(r2.value)}</code></div>`;
+  out.innerHTML = html;
 }
 
 // --- Análise Binária: strings / binwalk-lite / carving (foremost/scalpel-lite) ---

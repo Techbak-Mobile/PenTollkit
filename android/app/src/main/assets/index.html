@@ -219,6 +219,46 @@
       <div class="output" id="vpn-out"></div>
     </section>
 
+    <section class="view" id="view-smb">
+      <header><h2>&#128194; SMB Shares</h2>
+        <p>"SMBmap-lite": lista os compartilhamentos SMB do host e testa se cada
+        um é acessível (anônimo ou com credenciais), listando os arquivos do
+        topo. Não faz enumeração de usuários/SIDs (isso exigiria DCE/RPC — fora
+        do que a biblioteca cliente usada aqui oferece).</p></header>
+      <div class="controls">
+        <input type="text" id="smb-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <input type="text" id="smb-user" placeholder="usuário (opcional — em branco tenta sessão anônima)" autocapitalize="none" autocorrect="off">
+        <input type="password" id="smb-pass" placeholder="senha">
+        <input type="text" id="smb-domain" placeholder="domínio (opcional)" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runSmbShares()">Listar shares</button>
+      </div>
+      <div class="output" id="smb-out"></div>
+    </section>
+
+    <section class="view" id="view-snmp">
+      <header><h2>&#128225; SNMP Walk</h2>
+        <p>Percorre (GETNEXT) os OIDs de um agente SNMP a partir de um OID base
+        — padrão system (1.3.6.1.2.1.1): nome, descrição, uptime do
+        equipamento. SNMPv1/v2c com community string (texto puro na rede).</p></header>
+      <div class="controls">
+        <input type="text" id="snmp-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
+        <input type="text" id="snmp-community" placeholder="community (padrão: public)" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <input type="text" id="snmp-oid" placeholder="OID base (opcional, padrão 1.3.6.1.2.1.1)" autocapitalize="none" autocorrect="off">
+        <select id="snmp-version">
+          <option value="2c">SNMPv2c</option>
+          <option value="1">SNMPv1</option>
+        </select>
+        <button class="run" onclick="runSnmpWalk()">Walk</button>
+      </div>
+      <div class="output" id="snmp-out"></div>
+    </section>
+
     <section class="view" id="view-cve">
       <header><h2>&#128737; Busca de CVE</h2>
         <p>Pesquise vulnerabilidades por produto, sistema, protocolo, palavra-chave
