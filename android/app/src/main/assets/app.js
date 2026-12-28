@@ -74,6 +74,7 @@ const TOOL_TREE = [
   ]},
   { cat: "Mobile", icon: "&#128241;", items: [
     ["apk", "Analisador de APK"],
+    ["deviceaudit", "Auditoria do Aparelho"],
   ]},
   { cat: "Payloads / Encoders", icon: "&#129522;", items: [
     ["jwt", "JWT / Encoder"],
@@ -82,6 +83,7 @@ const TOOL_TREE = [
   ]},
   { cat: "Forense", icon: "&#128269;", items: [
     ["forense", "Forense / OSINT+"],
+    ["binanalysis", "Análise Binária"],
   ]},
   { cat: "Diretório OSINT", icon: "&#127758;", items: [
     ["osintdir", "Sites OSINT (Links)"],
@@ -1830,6 +1832,83 @@ function nativePick() {
     if (!window.PenNative || !window.PenNative.pickExif) { resolve({ ok: false, error: "Ponte indisponível (abra pelo app)." }); delete _pending[id]; return; }
     try { window.PenNative.pickExif(id); } catch (e) { resolve({ ok: false, error: String(e) }); delete _pending[id]; }
   });
+}
+
+// Variante de nativeCall para o seletor de QUALQUER arquivo (strings/binwalk/carve).
+function nativePickFile(mode) {
+  return new Promise((resolve) => {
+    const id = "c" + (++_seq);
+    _pending[id] = resolve;
+    if (!window.PenNative || !window.PenNative.pickFile) { resolve({ ok: false, error: "Ponte indisponível (abra pelo app)." }); delete _pending[id]; return; }
+    try { window.PenNative.pickFile(id, mode); } catch (e) { resolve({ ok: false, error: String(e) }); delete _pending[id]; }
+  });
+}
+
+// --- Análise Binária: strings / binwalk-lite / carving (foremost/scalpel-lite) ---
+async function runStrings() {
+  const out = document.getElementById("bin-strings-out");
+  out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de arquivo...</div>';
+  const r = await nativePickFile("strings");
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Strings", d.file, { total: d.count, size: d.size });
+  if (!d.count) return out.innerHTML = '<div class="msg info">Nenhuma string legível encontrada (mín. 4 caracteres).</div>';
+  let html = `<div class="msg info">${escapeHtml(d.file)} — ${d.size.toLocaleString("pt-BR")} bytes · ${d.count} string(s)${d.truncated ? " (lista truncada)" : ""}</div>`;
+  for (const s of d.strings) {
+    const badTag = s.tag && (s.tag.includes("segredo") || s.tag.includes("chave"));
+    const tagBadge = s.tag ? `<span class="badge ${badTag ? "bad" : "warn"}">${escapeHtml(s.tag)}</span> ` : "";
+    html += `<div class="kv copyable" onclick='copy(${JSON.stringify(s.text)})' style="font-size:11px"><span style="color:var(--muted)">${s.offset_hex}</span> ${tagBadge}<code>${escapeHtml(s.text)}</code></div>`;
+  }
+  out.innerHTML = html;
+}
+
+async function runBinwalk() {
+  const out = document.getElementById("bin-binwalk-out");
+  out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de arquivo...</div>';
+  const r = await nativePickFile("binwalk");
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Binwalk", d.file, { found: d.found, size: d.size });
+  if (!d.found) return out.innerHTML = '<div class="msg info">Nenhuma assinatura de arquivo conhecida encontrada.</div>';
+  let html = `<div class="msg info">${escapeHtml(d.file)} — ${d.size.toLocaleString("pt-BR")} bytes · ${d.found} assinatura(s)${d.truncated ? " (lista truncada)" : ""}</div>`;
+  for (const s of d.signatures) html += `<div class="kv"><span style="color:var(--muted)">${s.offset_hex}</span> <b>${escapeHtml(s.type)}</b></div>`;
+  out.innerHTML = html;
+}
+
+async function runCarve() {
+  const out = document.getElementById("bin-carve-out");
+  out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de arquivo...</div>';
+  const r = await nativePickFile("carve");
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Carving", d.file, { carved: d.carved_count, size: d.size });
+  if (!d.carved_count) return out.innerHTML = '<div class="msg info">Nenhum arquivo recuperável encontrado (PNG/JPEG/GIF/ZIP/PDF/chaves PEM).</div>';
+  let html = `<div class="msg info">${d.carved_count} arquivo(s) recuperado(s) em:<br><code style="font-size:10px">${escapeHtml(d.dir)}</code></div>`;
+  for (const c of d.carved) {
+    html += `<div class="card"><div class="kv"><b>${escapeHtml(c.type)}</b> · ${c.size.toLocaleString("pt-BR")} bytes · offset ${c.offset}</div>`;
+    if (c.preview_base64) html += `<img src="data:${c.mime};base64,${c.preview_base64}" style="max-width:100%;border-radius:8px;margin-top:6px">`;
+    html += `<div class="kv" style="font-size:10px;color:var(--muted)">${escapeHtml(c.path)}</div></div>`;
+  }
+  out.innerHTML = html;
+}
+
+// --- Auditoria do Aparelho (Lynis-lite: hardening do próprio Android) ---
+async function runDeviceAudit() {
+  const out = document.getElementById("audit-out");
+  loading(out);
+  const r = await nativeCall("deviceaudit", {});
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Auditoria do Aparelho", d.model, { score: d.score, grade: d.grade });
+  const gradeColor = { A: "var(--accent2)", B: "var(--accent2)", C: "var(--warn)", D: "var(--warn)", F: "var(--danger)" }[d.grade] || "var(--muted)";
+  let html = `<div class="card"><h4>Nota geral: <span style="color:${gradeColor}">${d.grade}</span> (${d.score}/100)</h4><div class="kv" style="color:var(--muted)">${escapeHtml(d.model)}</div></div>`;
+  for (const c of d.checks) {
+    html += `<div class="kv"><span class="badge ${c.ok ? "ok" : "bad"}">${c.points}/${c.max_points}</span> <b>${escapeHtml(c.name)}</b><br><span style="font-size:11px;color:var(--muted)">${escapeHtml(c.detail)}</span>`;
+    if (c.advice) html += `<br><span style="font-size:11px;color:var(--warn)">&#9888; ${escapeHtml(c.advice)}</span>`;
+    html += `</div>`;
+  }
+  if (d.self_debuggable) html += `<div class="msg warn">&#9888; Este próprio build do PenToolkit está "debuggable" (normal em build debug, mas não deve ir pra produção assim).</div>`;
+  out.innerHTML = html;
 }
 
 // --- XSS / CmdInjection (aba Brute) ---

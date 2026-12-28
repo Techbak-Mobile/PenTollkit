@@ -483,6 +483,18 @@
       <div class="output" id="apk-out"></div>
     </section>
 
+    <section class="view" id="view-deviceaudit">
+      <header><h2>&#128737; Auditoria do Aparelho</h2>
+        <p>"Lynis-lite" — não audita um servidor Linux (o Android não dá esse
+        acesso sem root); audita o seu próprio aparelho: versão/patch de
+        segurança, Opções de Desenvolvedor, ADB, bloqueio de tela, criptografia
+        e indícios de root. Nota de 0 a 100 (A-F), tudo local.</p></header>
+      <div class="controls">
+        <button class="run" onclick="runDeviceAudit()">Auditar este aparelho</button>
+      </div>
+      <div class="output" id="audit-out"></div>
+    </section>
+
     <section class="view" id="view-jwt">
       <header><h2>&#127915; JWT / Encoder</h2>
         <p>Decodifica e ataca tokens JWT, e converte dados (base64/hex/URL/ROT13).</p></header>
@@ -571,6 +583,49 @@
           <button class="run" onclick="runRevdns()">Varrer</button>
         </div>
         <div class="output" id="rv-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-binanalysis">
+      <header><h2>&#128269; Análise Binária</h2>
+        <p>Strings, binwalk-lite (assinatura de arquivos embutidos) e carving
+        (foremost/scalpel-lite) sobre qualquer arquivo escolhido do aparelho —
+        tudo processado localmente, nada sai do aparelho.</p></header>
+
+      <div class="util-block">
+        <h3>Strings</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Extrai texto legível (ASCII e UTF-16LE) de qualquer arquivo — útil pra
+          achar URLs, e-mails, IPs, chaves/certificados PEM e possíveis segredos
+          embutidos em binários/firmwares/APKs.</p>
+        <div class="controls">
+          <button class="run" onclick="runStrings()">Escolher arquivo</button>
+        </div>
+        <div class="output" id="bin-strings-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Binwalk-lite (assinaturas embutidas)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Varre o arquivo inteiro (não só o cabeçalho) procurando assinaturas de
+          outros formatos embutidos — útil em firmwares, imagens de disco e
+          binários que escondem outros arquivos dentro.</p>
+        <div class="controls">
+          <button class="run" onclick="runBinwalk()">Escolher arquivo</button>
+        </div>
+        <div class="output" id="bin-binwalk-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Carving (foremost/scalpel-lite)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Recupera (extrai) arquivos PNG/JPEG/GIF/ZIP/PDF/chaves PEM encontrados
+          dentro do arquivo escolhido, salvando cada um separado na pasta de
+          dados do app.</p>
+        <div class="controls">
+          <button class="run" onclick="runCarve()">Escolher arquivo</button>
+        </div>
+        <div class="output" id="bin-carve-out"></div>
       </div>
     </section>
 
