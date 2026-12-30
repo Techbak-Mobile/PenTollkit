@@ -708,8 +708,12 @@ async function runVpnRefresh() {
   const d = r.data;
   let html = `<div class="card"><div class="kv"><span class="badge ${d.running ? "ok" : "warn"}">${d.running ? "monitor ativo" : "monitor parado"}</span></div></div>`;
   if (!d.log.length) return out.innerHTML = html + '<div class="msg info">Nenhuma consulta DNS registrada ainda.</div>';
-  html += "<table><thead><tr><th>Hora</th><th>Domínio</th><th>Tipo</th></tr></thead><tbody>";
-  for (const e of d.log) html += `<tr><td>${escapeHtml(e.time)}</td><td>${escapeHtml(e.domain)}</td><td>${escapeHtml(e.type)}</td></tr>`;
+  html += "<table><thead><tr><th>Hora</th><th>App</th><th>Domínio</th><th>Tipo</th><th>Status</th><th>Resolvido para</th></tr></thead><tbody>";
+  for (const e of d.log) {
+    const rcodeCls = e.rcode === "NOERROR" ? "ok" : (e.rcode === "TIMEOUT" ? "warn" : "bad");
+    const answers = (e.answers || []).map(a => escapeHtml(a)).join(", ");
+    html += `<tr><td>${escapeHtml(e.time)}</td><td>${escapeHtml(e.app || "?")}</td><td>${escapeHtml(e.domain)}</td><td>${escapeHtml(e.type)}</td><td><span class="badge ${rcodeCls}">${escapeHtml(e.rcode || "?")}</span></td><td>${answers}</td></tr>`;
+  }
   html += "</tbody></table>";
   out.innerHTML = html;
 }
@@ -1754,7 +1758,8 @@ async function runBrute() {
   if (!users.length || !passes.length) return error(out, "Informe usuários e senhas.");
   loading(out);
   const params = { type, target, users, passes, stopfirst: true };
-  if (type === "ftp") params.port = 21;
+  const port = document.getElementById("br-port").value.trim();
+  if (port) params.port = parseInt(port, 10);
   if (type === "http-form") { params.body = document.getElementById("br-body").value; params.fail = document.getElementById("br-fail").value; }
   const r = await nativeCall("bruteforce", params);
   if (!r.ok) return error(out, r.error);

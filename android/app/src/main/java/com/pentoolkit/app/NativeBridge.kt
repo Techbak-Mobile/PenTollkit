@@ -1955,6 +1955,8 @@ class NativeBridge(private val webView: WebView) {
             val ok = try {
                 when (type) {
                     "ftp" -> ftpTry(cleanHost(p.optString("target")), p.optInt("port", 21), u, pw)
+                    "ssh" -> sshTry(cleanHost(p.optString("target")), p.optInt("port", 22), u, pw)
+                    "telnet" -> telnetTry(cleanHost(p.optString("target")), p.optInt("port", 23), u, pw)
                     "http-basic" -> {
                         val auth = "Basic " + java.util.Base64.getEncoder().encodeToString("$u:$pw".toByteArray())
                         val (code, _, _) = httpFull(normalizeUrl(p.optString("target")), "GET", 8000, auth)
@@ -1995,6 +1997,80 @@ class NativeBridge(private val webView: WebView) {
             out.write("PASS $pass\r\n".toByteArray()); out.flush()
             val resp = read()
             return resp.startsWith("230")
+        }
+    }
+
+    // Autenticacao por senha via SSH2 (Ncrack-lite). Usa o fork mwiede/jsch
+    // (puro Java, sem dependencia nativa) so para o handshake + auth; nao abre shell.
+    private fun sshTry(host: String, port: Int, user: String, pass: String): Boolean {
+        val jsch = com.jcraft.jsch.JSch()
+        val session = jsch.getSession(user, host, port)
+        session.setPassword(pass)
+        session.setConfig("StrictHostKeyChecking", "no")
+        session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+        return try {
+            session.connect(6000)
+            session.isConnected
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (session.isConnected) session.disconnect()
+        }
+    }
+
+    // Forca bruta Telnet (Crowbar-lite), via socket cru: Telnet nao tem codigo de
+    // retorno como o FTP, entao o sucesso e inferido heuristicamente - ausencia de
+    // mensagens de erro/novo prompt de login, mais presenca de um prompt de shell
+    // comum ($, #, %, >). Pode gerar falsos negativos em sistemas com prompts incomuns.
+    private fun telnetTry(host: String, port: Int, user: String, pass: String): Boolean {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(host, port), 6000)
+            s.soTimeout = 4000
+
+            // Remove sequencias de negociacao Telnet (IAC cmd opcao) do fluxo bruto.
+            fun stripIac(buf: ByteArray, n: Int): String {
+                val sb = StringBuilder()
+                var i = 0
+                while (i < n) {
+                    val b = buf[i].toInt() and 0xFF
+                    if (b == 0xFF && i + 2 < n) { i += 3; continue }
+                    if (b in 0x20..0x7E || b == 10 || b == 13) sb.append(b.toChar())
+                    i++
+                }
+                return sb.toString()
+            }
+
+            val inp = s.getInputStream()
+            val out = s.getOutputStream()
+            fun readFor(ms: Long): String {
+                val sb = StringBuilder()
+                val end = System.currentTimeMillis() + ms
+                val buf = ByteArray(2048)
+                while (System.currentTimeMillis() < end) {
+                    try {
+                        if (inp.available() > 0) {
+                            val n = inp.read(buf)
+                            if (n > 0) sb.append(stripIac(buf, n)) else break
+                        } else {
+                            Thread.sleep(100)
+                        }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+                return sb.toString()
+            }
+
+            readFor(1500)
+            out.write("$user\r\n".toByteArray()); out.flush()
+            readFor(800)
+            out.write("$pass\r\n".toByteArray()); out.flush()
+            val after = readFor(2000).lowercase()
+            if (after.contains("incorrect") || after.contains("failed") ||
+                after.contains("denied") || after.contains("invalid") ||
+                after.contains("login:") || after.contains("username:")
+            ) return false
+            return after.contains("$") || after.contains("#") || after.contains("%") || after.contains(">")
         }
     }
 

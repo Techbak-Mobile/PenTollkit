@@ -52,7 +52,7 @@ class DnsMonitorVpnService : VpnService() {
             try {
                 startTunnel()
             } catch (e: Exception) {
-                record("erro", e.message ?: "falha ao iniciar")
+                record("erro", e.message ?: "falha ao iniciar", "ERROR", emptyList(), null)
                 running.set(false)
                 stopSelf()
             }
@@ -132,7 +132,8 @@ class DnsMonitorVpnService : VpnService() {
         val dnsPayload = buf.copyOfRange(dataOffset, dataOffset + dataLen)
 
         val qname = parseDnsQuestionName(dnsPayload)
-        if (qname.isNotEmpty()) record(qname, parseDnsQuestionType(dnsPayload))
+        val qtype = parseDnsQuestionType(dnsPayload)
+        val appLabel = resolveOwnerApp(srcIp, srcPort, dstIp, dstPort)
 
         // Repassa de verdade ao servidor DNS real (o proprio destino do pacote).
         try {
@@ -147,6 +148,9 @@ class DnsMonitorVpnService : VpnService() {
             socket.close()
 
             val respPayload = respBuf.copyOf(respPacket.length)
+            if (qname.isNotEmpty()) {
+                record(qname, qtype, parseDnsRcode(respPayload), parseDnsAnswers(respPayload), appLabel)
+            }
             val reply = buildUdpIpv4Reply(
                 srcIpOrig = dstIp, dstIpOrig = srcIp,
                 srcPortOrig = dstPort, dstPortOrig = srcPort,
@@ -155,6 +159,28 @@ class DnsMonitorVpnService : VpnService() {
             synchronized(output) { output.write(reply) }
         } catch (_: Exception) {
             // Timeout/sem resposta: apenas descarta: o app que fez a consulta vai re-tentar.
+            if (qname.isNotEmpty()) record(qname, qtype, "TIMEOUT", emptyList(), appLabel)
+        }
+    }
+
+    /**
+     * Descobre qual app (uid) e dona da consulta, via ConnectivityManager.getConnectionOwnerUid.
+     * So funciona a partir do Android 10 (API 29) e so sem permissao especial porque esta VPN
+     * e a VPN ativa do dispositivo - nao serve para espiar outras conexoes fora do tunel.
+     */
+    private fun resolveOwnerApp(srcIp: ByteArray, srcPort: Int, dstIp: ByteArray, dstPort: Int): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val local = InetSocketAddress(InetAddress.getByAddress(srcIp), srcPort)
+            val remote = InetSocketAddress(InetAddress.getByAddress(dstIp), dstPort)
+            val uid = cm.getConnectionOwnerUid(17 /* IPPROTO_UDP */, local, remote)
+            if (uid <= 0) return null
+            val pm = packageManager
+            val pkg = pm.getPackagesForUid(uid)?.firstOrNull() ?: return null
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -192,6 +218,62 @@ class DnsMonitorVpnService : VpnService() {
         } catch (_: Exception) {
             "?"
         }
+    }
+
+    /** Le o codigo de resposta (RCODE) do cabecalho de uma resposta DNS. */
+    private fun parseDnsRcode(dns: ByteArray): String {
+        if (dns.size < 4) return "?"
+        val rcode = (dns[3].toInt() and 0xFF) and 0x0F
+        return when (rcode) {
+            0 -> "NOERROR"; 1 -> "FORMERR"; 2 -> "SERVFAIL"; 3 -> "NXDOMAIN"
+            4 -> "NOTIMP"; 5 -> "REFUSED"; else -> "RCODE_$rcode"
+        }
+    }
+
+    /** Pula um nome DNS (com suporte a ponteiro de compressao 0xC0) e retorna o offset seguinte. */
+    private fun skipDnsName(dns: ByteArray, start: Int): Int {
+        var i = start
+        while (i < dns.size) {
+            val lenByte = dns[i].toInt() and 0xFF
+            if (lenByte == 0) { i++; break }
+            if ((lenByte and 0xC0) == 0xC0) { i += 2; break } // ponteiro de compressao: termina o nome aqui
+            i += 1 + lenByte
+        }
+        return i
+    }
+
+    /** Extrai os enderecos resolvidos (registros A/AAAA) da secao de respostas de um payload DNS. */
+    private fun parseDnsAnswers(dns: ByteArray): List<String> {
+        val out = mutableListOf<String>()
+        try {
+            if (dns.size < 12) return out
+            val qdcount = ((dns[4].toInt() and 0xFF) shl 8) or (dns[5].toInt() and 0xFF)
+            val ancount = ((dns[6].toInt() and 0xFF) shl 8) or (dns[7].toInt() and 0xFF)
+            var i = 12
+            repeat(qdcount) {
+                i = skipDnsName(dns, i) + 4 // qtype(2) + qclass(2)
+            }
+            repeat(ancount) {
+                if (i >= dns.size) return@repeat
+                i = skipDnsName(dns, i)
+                if (i + 10 > dns.size) return out
+                val type = ((dns[i].toInt() and 0xFF) shl 8) or (dns[i + 1].toInt() and 0xFF)
+                val rdlen = ((dns[i + 8].toInt() and 0xFF) shl 8) or (dns[i + 9].toInt() and 0xFF)
+                val rdataOffset = i + 10
+                if (rdataOffset + rdlen > dns.size) return out
+                when (type) {
+                    1 -> if (rdlen == 4) out.add(
+                        dns.copyOfRange(rdataOffset, rdataOffset + 4).joinToString(".") { (it.toInt() and 0xFF).toString() }
+                    )
+                    28 -> if (rdlen == 16) out.add(
+                        InetAddress.getByAddress(dns.copyOfRange(rdataOffset, rdataOffset + 16)).hostAddress ?: ""
+                    )
+                }
+                i = rdataOffset + rdlen
+            }
+        } catch (_: Exception) {
+        }
+        return out.filter { it.isNotEmpty() }
     }
 
     /** Monta um pacote IPv4/UDP completo (com checksum) para devolver a resposta ao app de origem. */
@@ -307,11 +389,14 @@ class DnsMonitorVpnService : VpnService() {
             return arr
         }
 
-        private fun record(domain: String, qtype: String) {
+        private fun record(domain: String, qtype: String, rcode: String, answers: List<String>, app: String?) {
             val entry = JSONObject().apply {
                 put("time", timeFmt.format(Date()))
                 put("domain", domain)
                 put("type", qtype)
+                put("rcode", rcode)
+                if (answers.isNotEmpty()) put("answers", JSONArray(answers))
+                if (app != null) put("app", app)
             }
             logDeque.addFirst(entry)
             while (logDeque.size > MAX_LOG) logDeque.removeLast()

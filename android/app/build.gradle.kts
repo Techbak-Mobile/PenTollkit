@@ -45,4 +45,6 @@ dependencies {
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
     // Cliente SNMP puro-Java (snmpwalk). Apache-2.0.
     implementation("org.snmp4j:snmp4j:3.13.4")
+    // Cliente SSH2 puro-Java, fork mantido do JSch (forca bruta SSH). BSD/ISC.
+    implementation("com.github.mwiede:jsch:2.28.10")
 }
