@@ -219,6 +219,46 @@
       <div class="output" id="vpn-out"></div>
     </section>
 
+    <section class="view" id="view-smb">
+      <header><h2>&#128194; SMB Shares</h2>
+        <p>"SMBmap-lite": lista os compartilhamentos SMB do host e testa se cada
+        um é acessível (anônimo ou com credenciais), listando os arquivos do
+        topo. Não faz enumeração de usuários/SIDs (isso exigiria DCE/RPC — fora
+        do que a biblioteca cliente usada aqui oferece).</p></header>
+      <div class="controls">
+        <input type="text" id="smb-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <input type="text" id="smb-user" placeholder="usuário (opcional — em branco tenta sessão anônima)" autocapitalize="none" autocorrect="off">
+        <input type="password" id="smb-pass" placeholder="senha">
+        <input type="text" id="smb-domain" placeholder="domínio (opcional)" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <button class="run" onclick="runSmbShares()">Listar shares</button>
+      </div>
+      <div class="output" id="smb-out"></div>
+    </section>
+
+    <section class="view" id="view-snmp">
+      <header><h2>&#128225; SNMP Walk</h2>
+        <p>Percorre (GETNEXT) os OIDs de um agente SNMP a partir de um OID base
+        — padrão system (1.3.6.1.2.1.1): nome, descrição, uptime do
+        equipamento. SNMPv1/v2c com community string (texto puro na rede).</p></header>
+      <div class="controls">
+        <input type="text" id="snmp-host" placeholder="host ou IP" autocapitalize="none" autocorrect="off">
+        <input type="text" id="snmp-community" placeholder="community (padrão: public)" autocapitalize="none" autocorrect="off">
+      </div>
+      <div class="controls">
+        <input type="text" id="snmp-oid" placeholder="OID base (opcional, padrão 1.3.6.1.2.1.1)" autocapitalize="none" autocorrect="off">
+        <select id="snmp-version">
+          <option value="2c">SNMPv2c</option>
+          <option value="1">SNMPv1</option>
+        </select>
+        <button class="run" onclick="runSnmpWalk()">Walk</button>
+      </div>
+      <div class="output" id="snmp-out"></div>
+    </section>
+
     <section class="view" id="view-cve">
       <header><h2>&#128737; Busca de CVE</h2>
         <p>Pesquise vulnerabilidades por produto, sistema, protocolo, palavra-chave
@@ -408,8 +448,11 @@
             <option value="http-basic">HTTP Basic Auth</option>
             <option value="http-form">HTTP Form (POST)</option>
             <option value="ftp">FTP</option>
+            <option value="ssh">SSH</option>
+            <option value="telnet">Telnet</option>
           </select>
           <input type="text" id="br-target" placeholder="URL ou host" autocapitalize="none" autocorrect="off">
+          <input type="number" id="br-port" placeholder="porta (opcional)">
         </div>
         <div class="controls">
           <textarea id="br-users" placeholder="usuários (um por linha)"></textarea>
@@ -481,6 +524,18 @@
         <button class="run" onclick="runApkList()">Listar</button>
       </div>
       <div class="output" id="apk-out"></div>
+    </section>
+
+    <section class="view" id="view-deviceaudit">
+      <header><h2>&#128737; Auditoria do Aparelho</h2>
+        <p>"Lynis-lite" — não audita um servidor Linux (o Android não dá esse
+        acesso sem root); audita o seu próprio aparelho: versão/patch de
+        segurança, Opções de Desenvolvedor, ADB, bloqueio de tela, criptografia
+        e indícios de root. Nota de 0 a 100 (A-F), tudo local.</p></header>
+      <div class="controls">
+        <button class="run" onclick="runDeviceAudit()">Auditar este aparelho</button>
+      </div>
+      <div class="output" id="audit-out"></div>
     </section>
 
     <section class="view" id="view-jwt">
@@ -571,6 +626,49 @@
           <button class="run" onclick="runRevdns()">Varrer</button>
         </div>
         <div class="output" id="rv-out"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-binanalysis">
+      <header><h2>&#128269; Análise Binária</h2>
+        <p>Strings, binwalk-lite (assinatura de arquivos embutidos) e carving
+        (foremost/scalpel-lite) sobre qualquer arquivo escolhido do aparelho —
+        tudo processado localmente, nada sai do aparelho.</p></header>
+
+      <div class="util-block">
+        <h3>Strings</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Extrai texto legível (ASCII e UTF-16LE) de qualquer arquivo — útil pra
+          achar URLs, e-mails, IPs, chaves/certificados PEM e possíveis segredos
+          embutidos em binários/firmwares/APKs.</p>
+        <div class="controls">
+          <button class="run" onclick="runStrings()">Escolher arquivo</button>
+        </div>
+        <div class="output" id="bin-strings-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Binwalk-lite (assinaturas embutidas)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Varre o arquivo inteiro (não só o cabeçalho) procurando assinaturas de
+          outros formatos embutidos — útil em firmwares, imagens de disco e
+          binários que escondem outros arquivos dentro.</p>
+        <div class="controls">
+          <button class="run" onclick="runBinwalk()">Escolher arquivo</button>
+        </div>
+        <div class="output" id="bin-binwalk-out"></div>
+      </div>
+
+      <div class="util-block">
+        <h3>Carving (foremost/scalpel-lite)</h3>
+        <p style="color:var(--muted);font-size:12px;margin-bottom:8px">
+          Recupera (extrai) arquivos PNG/JPEG/GIF/ZIP/PDF/chaves PEM encontrados
+          dentro do arquivo escolhido, salvando cada um separado na pasta de
+          dados do app.</p>
+        <div class="controls">
+          <button class="run" onclick="runCarve()">Escolher arquivo</button>
+        </div>
+        <div class="output" id="bin-carve-out"></div>
       </div>
     </section>
 

@@ -53,6 +53,8 @@ const TOOL_TREE = [
     ["lan", "Rede Local"],
     ["ble", "Bluetooth Recon"],
     ["vpnmonitor", "Monitor de Tráfego"],
+    ["smb", "SMB Shares"],
+    ["snmp", "SNMP Walk"],
   ]},
   { cat: "Wireless", icon: "&#128246;", items: [
     ["wifi", "WiFi Recon"],
@@ -74,6 +76,7 @@ const TOOL_TREE = [
   ]},
   { cat: "Mobile", icon: "&#128241;", items: [
     ["apk", "Analisador de APK"],
+    ["deviceaudit", "Auditoria do Aparelho"],
   ]},
   { cat: "Payloads / Encoders", icon: "&#129522;", items: [
     ["jwt", "JWT / Encoder"],
@@ -82,6 +85,7 @@ const TOOL_TREE = [
   ]},
   { cat: "Forense", icon: "&#128269;", items: [
     ["forense", "Forense / OSINT+"],
+    ["binanalysis", "Análise Binária"],
   ]},
   { cat: "Diretório OSINT", icon: "&#127758;", items: [
     ["osintdir", "Sites OSINT (Links)"],
@@ -704,8 +708,12 @@ async function runVpnRefresh() {
   const d = r.data;
   let html = `<div class="card"><div class="kv"><span class="badge ${d.running ? "ok" : "warn"}">${d.running ? "monitor ativo" : "monitor parado"}</span></div></div>`;
   if (!d.log.length) return out.innerHTML = html + '<div class="msg info">Nenhuma consulta DNS registrada ainda.</div>';
-  html += "<table><thead><tr><th>Hora</th><th>Domínio</th><th>Tipo</th></tr></thead><tbody>";
-  for (const e of d.log) html += `<tr><td>${escapeHtml(e.time)}</td><td>${escapeHtml(e.domain)}</td><td>${escapeHtml(e.type)}</td></tr>`;
+  html += "<table><thead><tr><th>Hora</th><th>App</th><th>Domínio</th><th>Tipo</th><th>Status</th><th>Resolvido para</th></tr></thead><tbody>";
+  for (const e of d.log) {
+    const rcodeCls = e.rcode === "NOERROR" ? "ok" : (e.rcode === "TIMEOUT" ? "warn" : "bad");
+    const answers = (e.answers || []).map(a => escapeHtml(a)).join(", ");
+    html += `<tr><td>${escapeHtml(e.time)}</td><td>${escapeHtml(e.app || "?")}</td><td>${escapeHtml(e.domain)}</td><td>${escapeHtml(e.type)}</td><td><span class="badge ${rcodeCls}">${escapeHtml(e.rcode || "?")}</span></td><td>${answers}</td></tr>`;
+  }
   html += "</tbody></table>";
   out.innerHTML = html;
 }
@@ -1750,7 +1758,8 @@ async function runBrute() {
   if (!users.length || !passes.length) return error(out, "Informe usuários e senhas.");
   loading(out);
   const params = { type, target, users, passes, stopfirst: true };
-  if (type === "ftp") params.port = 21;
+  const port = document.getElementById("br-port").value.trim();
+  if (port) params.port = parseInt(port, 10);
   if (type === "http-form") { params.body = document.getElementById("br-body").value; params.fail = document.getElementById("br-fail").value; }
   const r = await nativeCall("bruteforce", params);
   if (!r.ok) return error(out, r.error);
@@ -1830,6 +1839,133 @@ function nativePick() {
     if (!window.PenNative || !window.PenNative.pickExif) { resolve({ ok: false, error: "Ponte indisponível (abra pelo app)." }); delete _pending[id]; return; }
     try { window.PenNative.pickExif(id); } catch (e) { resolve({ ok: false, error: String(e) }); delete _pending[id]; }
   });
+}
+
+// Variante de nativeCall para o seletor de QUALQUER arquivo (strings/binwalk/carve).
+function nativePickFile(mode) {
+  return new Promise((resolve) => {
+    const id = "c" + (++_seq);
+    _pending[id] = resolve;
+    if (!window.PenNative || !window.PenNative.pickFile) { resolve({ ok: false, error: "Ponte indisponível (abra pelo app)." }); delete _pending[id]; return; }
+    try { window.PenNative.pickFile(id, mode); } catch (e) { resolve({ ok: false, error: String(e) }); delete _pending[id]; }
+  });
+}
+
+// --- SMB Shares (SMBmap-lite) ---
+async function runSmbShares() {
+  const out = document.getElementById("smb-out");
+  const host = document.getElementById("smb-host").value.trim();
+  if (!host) return error(out, "Informe host ou IP.");
+  loading(out);
+  const r = await nativeCall("smbshares", {
+    host,
+    user: document.getElementById("smb-user").value.trim(),
+    pass: document.getElementById("smb-pass").value,
+    domain: document.getElementById("smb-domain").value.trim(),
+  });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("SMB Shares", d.host, { shares: d.shares.length, anonymous: d.anonymous });
+  let html = `<div class="msg info">${escapeHtml(d.host)} — ${d.shares.length} share(s) (sessão ${d.anonymous ? "anônima" : "autenticada"})</div>`;
+  for (const s of d.shares) {
+    html += `<div class="card"><div class="kv"><span class="badge ${s.accessible ? "bad" : "ok"}">${s.accessible ? "acessível" : "sem acesso"}</span> <b>${escapeHtml(s.name)}</b></div>`;
+    if (s.accessible) {
+      html += `<div class="kv" style="color:var(--muted)">${s.entry_count} item(ns) no topo</div>`;
+      for (const e of (s.entries || []).slice(0, 20)) html += `<div class="kv" style="font-size:11px;padding-left:8px">${escapeHtml(e)}</div>`;
+    } else {
+      html += `<div class="kv" style="color:var(--muted);font-size:11px">${escapeHtml(s.error || "")}</div>`;
+    }
+    html += `</div>`;
+  }
+  out.innerHTML = html;
+}
+
+// --- SNMP Walk ---
+async function runSnmpWalk() {
+  const out = document.getElementById("snmp-out");
+  const host = document.getElementById("snmp-host").value.trim();
+  if (!host) return error(out, "Informe host ou IP.");
+  loading(out);
+  const r = await nativeCall("snmpwalk", {
+    host,
+    community: document.getElementById("snmp-community").value.trim(),
+    oid: document.getElementById("snmp-oid").value.trim(),
+    version: document.getElementById("snmp-version").value,
+  });
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("SNMP Walk", d.host, { oid: d.base_oid, count: d.count });
+  if (!d.count) return out.innerHTML = '<div class="msg info">Nenhum resultado (community incorreta, SNMP desligado, ou OID sem dados).</div>';
+  let html = `<div class="msg info">${escapeHtml(d.host)} — ${d.count} OID(s) a partir de ${escapeHtml(d.base_oid)}</div>`;
+  for (const r2 of d.results) html += `<div class="kv copyable" onclick='copy(${JSON.stringify(r2.value)})' style="font-size:11px"><span style="color:var(--muted)">${escapeHtml(r2.oid)}</span> = <code>${escapeHtml(r2.value)}</code></div>`;
+  out.innerHTML = html;
+}
+
+// --- Análise Binária: strings / binwalk-lite / carving (foremost/scalpel-lite) ---
+async function runStrings() {
+  const out = document.getElementById("bin-strings-out");
+  out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de arquivo...</div>';
+  const r = await nativePickFile("strings");
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Strings", d.file, { total: d.count, size: d.size });
+  if (!d.count) return out.innerHTML = '<div class="msg info">Nenhuma string legível encontrada (mín. 4 caracteres).</div>';
+  let html = `<div class="msg info">${escapeHtml(d.file)} — ${d.size.toLocaleString("pt-BR")} bytes · ${d.count} string(s)${d.truncated ? " (lista truncada)" : ""}</div>`;
+  for (const s of d.strings) {
+    const badTag = s.tag && (s.tag.includes("segredo") || s.tag.includes("chave"));
+    const tagBadge = s.tag ? `<span class="badge ${badTag ? "bad" : "warn"}">${escapeHtml(s.tag)}</span> ` : "";
+    html += `<div class="kv copyable" onclick='copy(${JSON.stringify(s.text)})' style="font-size:11px"><span style="color:var(--muted)">${s.offset_hex}</span> ${tagBadge}<code>${escapeHtml(s.text)}</code></div>`;
+  }
+  out.innerHTML = html;
+}
+
+async function runBinwalk() {
+  const out = document.getElementById("bin-binwalk-out");
+  out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de arquivo...</div>';
+  const r = await nativePickFile("binwalk");
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Binwalk", d.file, { found: d.found, size: d.size });
+  if (!d.found) return out.innerHTML = '<div class="msg info">Nenhuma assinatura de arquivo conhecida encontrada.</div>';
+  let html = `<div class="msg info">${escapeHtml(d.file)} — ${d.size.toLocaleString("pt-BR")} bytes · ${d.found} assinatura(s)${d.truncated ? " (lista truncada)" : ""}</div>`;
+  for (const s of d.signatures) html += `<div class="kv"><span style="color:var(--muted)">${s.offset_hex}</span> <b>${escapeHtml(s.type)}</b></div>`;
+  out.innerHTML = html;
+}
+
+async function runCarve() {
+  const out = document.getElementById("bin-carve-out");
+  out.innerHTML = '<div class="msg info"><span class="spinner"></span>Aguardando seleção de arquivo...</div>';
+  const r = await nativePickFile("carve");
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Carving", d.file, { carved: d.carved_count, size: d.size });
+  if (!d.carved_count) return out.innerHTML = '<div class="msg info">Nenhum arquivo recuperável encontrado (PNG/JPEG/GIF/ZIP/PDF/chaves PEM).</div>';
+  let html = `<div class="msg info">${d.carved_count} arquivo(s) recuperado(s) em:<br><code style="font-size:10px">${escapeHtml(d.dir)}</code></div>`;
+  for (const c of d.carved) {
+    html += `<div class="card"><div class="kv"><b>${escapeHtml(c.type)}</b> · ${c.size.toLocaleString("pt-BR")} bytes · offset ${c.offset}</div>`;
+    if (c.preview_base64) html += `<img src="data:${c.mime};base64,${c.preview_base64}" style="max-width:100%;border-radius:8px;margin-top:6px">`;
+    html += `<div class="kv" style="font-size:10px;color:var(--muted)">${escapeHtml(c.path)}</div></div>`;
+  }
+  out.innerHTML = html;
+}
+
+// --- Auditoria do Aparelho (Lynis-lite: hardening do próprio Android) ---
+async function runDeviceAudit() {
+  const out = document.getElementById("audit-out");
+  loading(out);
+  const r = await nativeCall("deviceaudit", {});
+  if (!r.ok) return error(out, r.error);
+  const d = r.data;
+  addFinding("Auditoria do Aparelho", d.model, { score: d.score, grade: d.grade });
+  const gradeColor = { A: "var(--accent2)", B: "var(--accent2)", C: "var(--warn)", D: "var(--warn)", F: "var(--danger)" }[d.grade] || "var(--muted)";
+  let html = `<div class="card"><h4>Nota geral: <span style="color:${gradeColor}">${d.grade}</span> (${d.score}/100)</h4><div class="kv" style="color:var(--muted)">${escapeHtml(d.model)}</div></div>`;
+  for (const c of d.checks) {
+    html += `<div class="kv"><span class="badge ${c.ok ? "ok" : "bad"}">${c.points}/${c.max_points}</span> <b>${escapeHtml(c.name)}</b><br><span style="font-size:11px;color:var(--muted)">${escapeHtml(c.detail)}</span>`;
+    if (c.advice) html += `<br><span style="font-size:11px;color:var(--warn)">&#9888; ${escapeHtml(c.advice)}</span>`;
+    html += `</div>`;
+  }
+  if (d.self_debuggable) html += `<div class="msg warn">&#9888; Este próprio build do PenToolkit está "debuggable" (normal em build debug, mas não deve ir pra produção assim).</div>`;
+  out.innerHTML = html;
 }
 
 // --- XSS / CmdInjection (aba Brute) ---

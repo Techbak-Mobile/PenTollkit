@@ -188,6 +188,9 @@ class NativeBridge(private val webView: WebView) {
                     "libscan" -> libscan(p)
                     "wellknown" -> wellknown(p)
                     "ipv6scan" -> ipv6scan(p)
+                    "deviceaudit" -> deviceAudit()
+                    "smbshares" -> smbShares(p)
+                    "snmpwalk" -> snmpWalk(p)
                     else -> throw IllegalArgumentException("Acao desconhecida: $action")
                 }
                 response.put("ok", true)
@@ -213,6 +216,42 @@ class NativeBridge(private val webView: WebView) {
             val act = webView.context as? MainActivity
             if (act != null) act.pickImageForExif(callId)
             else resolve(callId, "{\"ok\":false,\"error\":\"Activity indisponível.\"}")
+        }
+    }
+
+    // Fluxo especial (strings/binwalk/carve): abre o seletor de QUALQUER arquivo
+    // (SAF) na UI thread. A MainActivity le os bytes e chama processPickedFile(),
+    // que faz a analise pesada fora da UI thread (pool), igual as demais acoes.
+    @JavascriptInterface
+    fun pickFile(callId: String, mode: String) {
+        webView.post {
+            val act = webView.context as? MainActivity
+            if (act != null) act.pickFileForAnalysis(callId, mode)
+            else resolve(callId, "{\"ok\":false,\"error\":\"Activity indisponível.\"}")
+        }
+    }
+
+    /** Chamado pela MainActivity apos ler os bytes do arquivo escolhido via SAF. */
+    fun processPickedFile(callId: String, mode: String, bytes: ByteArray, name: String) {
+        pool.execute {
+            val response = JSONObject()
+            try {
+                if (bytes.size > MAX_FILE_BYTES) {
+                    throw IllegalArgumentException("Arquivo muito grande (máx ${MAX_FILE_BYTES / 1_000_000}MB).")
+                }
+                val data: JSONObject = when (mode) {
+                    "strings" -> extractStrings(bytes, name)
+                    "binwalk" -> binwalkScan(bytes, name)
+                    "carve" -> carveFiles(bytes, name)
+                    else -> throw IllegalArgumentException("Modo desconhecido: $mode")
+                }
+                response.put("ok", true)
+                response.put("data", data)
+            } catch (e: Exception) {
+                response.put("ok", false)
+                response.put("error", e.message ?: e.toString())
+            }
+            resolve(callId, response.toString())
         }
     }
 
@@ -1916,6 +1955,8 @@ class NativeBridge(private val webView: WebView) {
             val ok = try {
                 when (type) {
                     "ftp" -> ftpTry(cleanHost(p.optString("target")), p.optInt("port", 21), u, pw)
+                    "ssh" -> sshTry(cleanHost(p.optString("target")), p.optInt("port", 22), u, pw)
+                    "telnet" -> telnetTry(cleanHost(p.optString("target")), p.optInt("port", 23), u, pw)
                     "http-basic" -> {
                         val auth = "Basic " + java.util.Base64.getEncoder().encodeToString("$u:$pw".toByteArray())
                         val (code, _, _) = httpFull(normalizeUrl(p.optString("target")), "GET", 8000, auth)
@@ -1956,6 +1997,80 @@ class NativeBridge(private val webView: WebView) {
             out.write("PASS $pass\r\n".toByteArray()); out.flush()
             val resp = read()
             return resp.startsWith("230")
+        }
+    }
+
+    // Autenticacao por senha via SSH2 (Ncrack-lite). Usa o fork mwiede/jsch
+    // (puro Java, sem dependencia nativa) so para o handshake + auth; nao abre shell.
+    private fun sshTry(host: String, port: Int, user: String, pass: String): Boolean {
+        val jsch = com.jcraft.jsch.JSch()
+        val session = jsch.getSession(user, host, port)
+        session.setPassword(pass)
+        session.setConfig("StrictHostKeyChecking", "no")
+        session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+        return try {
+            session.connect(6000)
+            session.isConnected
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (session.isConnected) session.disconnect()
+        }
+    }
+
+    // Forca bruta Telnet (Crowbar-lite), via socket cru: Telnet nao tem codigo de
+    // retorno como o FTP, entao o sucesso e inferido heuristicamente - ausencia de
+    // mensagens de erro/novo prompt de login, mais presenca de um prompt de shell
+    // comum ($, #, %, >). Pode gerar falsos negativos em sistemas com prompts incomuns.
+    private fun telnetTry(host: String, port: Int, user: String, pass: String): Boolean {
+        Socket().use { s ->
+            s.connect(InetSocketAddress(host, port), 6000)
+            s.soTimeout = 4000
+
+            // Remove sequencias de negociacao Telnet (IAC cmd opcao) do fluxo bruto.
+            fun stripIac(buf: ByteArray, n: Int): String {
+                val sb = StringBuilder()
+                var i = 0
+                while (i < n) {
+                    val b = buf[i].toInt() and 0xFF
+                    if (b == 0xFF && i + 2 < n) { i += 3; continue }
+                    if (b in 0x20..0x7E || b == 10 || b == 13) sb.append(b.toChar())
+                    i++
+                }
+                return sb.toString()
+            }
+
+            val inp = s.getInputStream()
+            val out = s.getOutputStream()
+            fun readFor(ms: Long): String {
+                val sb = StringBuilder()
+                val end = System.currentTimeMillis() + ms
+                val buf = ByteArray(2048)
+                while (System.currentTimeMillis() < end) {
+                    try {
+                        if (inp.available() > 0) {
+                            val n = inp.read(buf)
+                            if (n > 0) sb.append(stripIac(buf, n)) else break
+                        } else {
+                            Thread.sleep(100)
+                        }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+                return sb.toString()
+            }
+
+            readFor(1500)
+            out.write("$user\r\n".toByteArray()); out.flush()
+            readFor(800)
+            out.write("$pass\r\n".toByteArray()); out.flush()
+            val after = readFor(2000).lowercase()
+            if (after.contains("incorrect") || after.contains("failed") ||
+                after.contains("denied") || after.contains("invalid") ||
+                after.contains("login:") || after.contains("username:")
+            ) return false
+            return after.contains("$") || after.contains("#") || after.contains("%") || after.contains(">")
         }
     }
 
@@ -2125,6 +2240,491 @@ class NativeBridge(private val webView: WebView) {
                 .take(400)
                 .forEach { list.put(JSONObject().apply { put("package", it.first); put("label", it.second) }) }
             return JSONObject().apply { put("count", list.length()); put("apps", list) }
+        }
+    }
+
+    // ------------------------------------------------- Auditoria do Aparelho
+    // "Lynis-lite": nao audita um servidor Linux (o Android nao da acesso a isso
+    // sem root); audita o PROPRIO aparelho - versao/patch de seguranca, opcoes de
+    // desenvolvedor, ADB, bloqueio de tela, criptografia e indicios de root.
+    // Nota 0-100 (mesma escala A-F de headers()), sem precisar de permissao nova.
+    private fun deviceAudit(): JSONObject {
+        val ctx = webView.context.applicationContext
+        var score = 0
+        val checks = JSONArray()
+
+        fun addCheck(name: String, points: Int, maxPoints: Int, detail: String, advice: String = "") {
+            score += points
+            checks.put(JSONObject().apply {
+                put("name", name); put("points", points); put("max_points", maxPoints)
+                put("ok", points >= maxPoints); put("detail", detail)
+                if (advice.isNotEmpty()) put("advice", advice)
+            })
+        }
+
+        val sdk = Build.VERSION.SDK_INT
+        addCheck(
+            "Versão do Android", if (sdk >= 29) 15 else 0, 15,
+            "API $sdk (Android ${Build.VERSION.RELEASE})",
+            if (sdk >= 29) "" else "Versão antiga do Android - pode não receber mais atualizações de segurança."
+        )
+
+        var patchDays = -1
+        try {
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            fmt.parse(Build.VERSION.SECURITY_PATCH)?.let {
+                patchDays = ((System.currentTimeMillis() - it.time) / 86_400_000L).toInt()
+            }
+        } catch (_: Exception) {
+        }
+        val patchPoints = when {
+            patchDays in 0..180 -> 15
+            patchDays in 181..365 -> 8
+            else -> 0
+        }
+        addCheck(
+            "Patch de segurança", patchPoints, 15,
+            if (patchDays >= 0) "Último patch: ${Build.VERSION.SECURITY_PATCH} ($patchDays dias atrás)"
+            else "Não foi possível ler a data do patch.",
+            if (patchPoints < 15) "Patch de segurança desatualizado - procure por atualização do sistema." else ""
+        )
+
+        val devOptionsOn = try {
+            android.provider.Settings.Global.getInt(
+                ctx.contentResolver, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0
+            ) == 1
+        } catch (_: Exception) { false }
+        addCheck(
+            "Opções de desenvolvedor", if (!devOptionsOn) 10 else 0, 10,
+            if (devOptionsOn) "Ativadas" else "Desativadas",
+            if (devOptionsOn) "Desative as Opções de Desenvolvedor fora de sessões de teste." else ""
+        )
+
+        val adbOn = try {
+            android.provider.Settings.Global.getInt(
+                ctx.contentResolver, android.provider.Settings.Global.ADB_ENABLED, 0
+            ) == 1
+        } catch (_: Exception) { false }
+        addCheck(
+            "Depuração USB (ADB)", if (!adbOn) 15 else 0, 15,
+            if (adbOn) "Ativada" else "Desativada",
+            if (adbOn) "Desligue a depuração USB fora de sessões de desenvolvimento/teste." else ""
+        )
+
+        val locked = try {
+            (ctx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isDeviceSecure == true
+        } catch (_: Exception) { false }
+        addCheck(
+            "Bloqueio de tela", if (locked) 20 else 0, 20,
+            if (locked) "PIN/padrão/senha/biometria configurado" else "Nenhum bloqueio de tela configurado",
+            if (!locked) "Configure PIN, padrão, senha ou biometria." else ""
+        )
+
+        val encStatus = try {
+            (ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as? android.app.admin.DevicePolicyManager)
+                ?.storageEncryptionStatus
+        } catch (_: Exception) { null }
+        val encrypted = encStatus == android.app.admin.DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE ||
+            encStatus == android.app.admin.DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE_PER_USER ||
+            encStatus == android.app.admin.DevicePolicyManager.ENCRYPTION_STATUS_ACTIVE_DEFAULT_KEY
+        addCheck(
+            "Criptografia de armazenamento", if (encrypted) 15 else 0, 15,
+            if (encrypted) "Ativa" else "Não detectada como ativa",
+            if (!encrypted) "A maioria dos Androids modernos criptografa por padrão; verifique nas configurações se isto aparecer." else ""
+        )
+
+        val rootPaths = listOf(
+            "/system/bin/su", "/system/xbin/su", "/sbin/su", "/system/sd/xbin/su",
+            "/data/local/xbin/su", "/data/local/bin/su", "/data/local/su",
+            "/system/bin/failsafe/su", "/su/bin/su", "/data/adb/magisk", "/sbin/.magisk"
+        )
+        val rootHit = try { rootPaths.firstOrNull { java.io.File(it).exists() } } catch (_: Exception) { null }
+        val testKeys = Build.TAGS?.contains("test-keys") == true
+        val rootSignal = rootHit != null || testKeys
+        addCheck(
+            "Indícios de root", if (!rootSignal) 10 else 0, 10,
+            when {
+                rootHit != null -> "Encontrado: $rootHit"
+                testKeys -> "Build do sistema assinada com test-keys"
+                else -> "Nenhum indício encontrado"
+            },
+            if (rootSignal) "Um aparelho com root (ou indícios dele) muda o modelo de ameaça - evite usá-lo com dados sensíveis." else ""
+        )
+
+        val grade = when {
+            score >= 90 -> "A"; score >= 75 -> "B"; score >= 50 -> "C"; score >= 25 -> "D"; else -> "F"
+        }
+        val selfDebuggable = (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+        return JSONObject().apply {
+            put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+            put("score", score); put("grade", grade)
+            put("checks", checks)
+            put("self_debuggable", selfDebuggable)
+        }
+    }
+
+    // --------------------------------------------------------- SMB (SMBmap-lite)
+    // jcifs-ng so fala o protocolo de arquivos (SMB1/2/3) - NAO implementa DCE/RPC
+    // (SAMR/LSA), entao nao da pra fazer enumeracao de usuarios/SIDs tipo
+    // Enum4linux/RPCClient/LookupSID de verdade com ela. O que da pra fazer bem
+    // e o que o SMBmap faz: listar shares do host e testar se cada um é acessível
+    // (anonimo ou com credenciais), listando os arquivos do topo de cada um.
+    private fun smbShares(p: JSONObject): JSONObject {
+        val host = cleanHost(p.optString("host"))
+        if (host.isEmpty()) throw IllegalArgumentException("Host nao informado.")
+        val user = p.optString("user").trim()
+        val pass = p.optString("pass")
+        val domain = p.optString("domain").trim()
+
+        val base: jcifs.CIFSContext = jcifs.context.SingletonContext.getInstance()
+        val auth = if (user.isNotEmpty())
+            jcifs.smb.NtlmPasswordAuthenticator(domain.ifEmpty { null }, user, pass)
+        else
+            jcifs.smb.NtlmPasswordAuthenticator("", "", "") // tenta sessao nula/anonima
+        val ctx = base.withCredentials(auth)
+
+        val shareNames: Array<String> = try {
+            jcifs.smb.SmbFile("smb://$host/", ctx).list()
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Falha ao listar shares de '$host': ${e.message}")
+        }
+
+        val shares = JSONArray()
+        for (raw in shareNames) {
+            val shareName = raw.trimEnd('/')
+            if (shareName.isEmpty() || shareName.endsWith("$")) continue // pula shares admin (C$, IPC$...)
+            val entry = JSONObject().apply { put("name", shareName) }
+            try {
+                val shareFile = jcifs.smb.SmbFile("smb://$host/$shareName/", ctx)
+                val files = shareFile.list()
+                entry.put("accessible", true)
+                entry.put("entry_count", files.size)
+                val arr = JSONArray()
+                files.take(50).forEach { arr.put(it) }
+                entry.put("entries", arr)
+            } catch (e: Exception) {
+                entry.put("accessible", false)
+                entry.put("error", e.message ?: "sem acesso")
+            }
+            shares.put(entry)
+        }
+        return JSONObject().apply {
+            put("host", host); put("anonymous", user.isEmpty()); put("shares", shares)
+        }
+    }
+
+    // --------------------------------------------------------------- snmpwalk
+    private fun snmpWalk(p: JSONObject): JSONObject {
+        val host = cleanHost(p.optString("host"))
+        if (host.isEmpty()) throw IllegalArgumentException("Host nao informado.")
+        val community = p.optString("community").ifBlank { "public" }
+        val baseOidStr = p.optString("oid").ifBlank { "1.3.6.1.2.1.1" } // system (sysDescr etc.)
+        val port = p.optInt("port", 161)
+        val useV1 = p.optString("version") == "1"
+
+        val transport = org.snmp4j.transport.DefaultUdpTransportMapping()
+        val snmp = org.snmp4j.Snmp(transport)
+        val results = JSONArray()
+        try {
+            snmp.listen()
+            // CommunityTarget<A> eh generico (snmp4j 3.x) - precisa do witness
+            // explicito, senao o Kotlin nao infere o tipo e o send() abaixo quebra.
+            val target = org.snmp4j.CommunityTarget<org.snmp4j.smi.UdpAddress>()
+            target.community = org.snmp4j.smi.OctetString(community)
+            target.address = org.snmp4j.smi.UdpAddress("$host/$port")
+            target.retries = 1
+            target.timeout = 2500
+            target.version = if (useV1) org.snmp4j.mp.SnmpConstants.version1 else org.snmp4j.mp.SnmpConstants.version2c
+
+            val baseOid = org.snmp4j.smi.OID(baseOidStr)
+            var currentOid = baseOid
+            var iterations = 0
+            while (iterations < 300 && results.length() < 500) {
+                iterations++
+                val pdu = org.snmp4j.PDU()
+                pdu.add(org.snmp4j.smi.VariableBinding(currentOid))
+                pdu.type = org.snmp4j.PDU.GETNEXT
+                val event = snmp.send(pdu, target) ?: break
+                val response = event.response
+                    ?: throw IllegalArgumentException("Sem resposta do agente SNMP em '$host:$port' (timeout/community incorreta).")
+                if (response.errorStatus != 0 || response.size() == 0) break
+                val vb = response.get(0)
+                val oid = vb.oid ?: break
+                if (!oid.startsWith(baseOid) || oid == currentOid) break
+                results.put(JSONObject().apply {
+                    put("oid", oid.toString()); put("value", vb.variable.toString())
+                })
+                currentOid = oid
+            }
+        } finally {
+            try { snmp.close() } catch (_: Exception) {
+            }
+        }
+        return JSONObject().apply {
+            put("host", host); put("base_oid", baseOidStr); put("count", results.length()); put("results", results)
+        }
+    }
+
+    // ------------------------------------------- Assinaturas (binwalk/carving)
+    private class FileSig(val name: String, val ext: String, val magic: ByteArray)
+
+    private val fileSignatures = listOf(
+        FileSig("Imagem PNG", "png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)),
+        FileSig("Imagem JPEG", "jpg", byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())),
+        FileSig("Imagem GIF (87a)", "gif", "GIF87a".toByteArray(Charsets.US_ASCII)),
+        FileSig("Imagem GIF (89a)", "gif", "GIF89a".toByteArray(Charsets.US_ASCII)),
+        FileSig("Imagem BMP", "bmp", byteArrayOf(0x42, 0x4D)),
+        FileSig("Arquivo ZIP/APK/JAR/DOCX/XLSX", "zip", byteArrayOf(0x50, 0x4B, 0x03, 0x04)),
+        FileSig("Arquivo RAR", "rar", byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07)),
+        FileSig("Arquivo 7-Zip", "7z", byteArrayOf(0x37, 0x7A, 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C)),
+        FileSig("Arquivo GZIP", "gz", byteArrayOf(0x1F, 0x8B.toByte())),
+        FileSig("Arquivo BZIP2", "bz2", "BZh".toByteArray(Charsets.US_ASCII)),
+        FileSig("Arquivo XZ", "xz", byteArrayOf(0xFD.toByte(), 0x37, 0x7A, 0x58, 0x5A, 0x00)),
+        FileSig("Documento PDF", "pdf", "%PDF".toByteArray(Charsets.US_ASCII)),
+        FileSig("Executável ELF", "elf", byteArrayOf(0x7F, 0x45, 0x4C, 0x46)),
+        FileSig("Executável PE/EXE (MZ)", "exe", byteArrayOf(0x4D, 0x5A)),
+        FileSig("Classe Java (.class)", "class", byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte())),
+        FileSig("Banco SQLite", "sqlite", "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)),
+        FileSig("Dalvik DEX (Android)", "dex", byteArrayOf(0x64, 0x65, 0x78, 0x0A, 0x30, 0x33, 0x35, 0x00)),
+        FileSig("Imagem de boot Android", "img", "ANDROID!".toByteArray(Charsets.US_ASCII)),
+        FileSig("Áudio WAV (RIFF)", "wav", "RIFF".toByteArray(Charsets.US_ASCII)),
+        FileSig("Ícone ICO", "ico", byteArrayOf(0x00, 0x00, 0x01, 0x00)),
+        FileSig("TIFF (little-endian)", "tif", byteArrayOf(0x49, 0x49, 0x2A, 0x00)),
+        FileSig("TIFF (big-endian)", "tif", byteArrayOf(0x4D, 0x4D, 0x00, 0x2A)),
+        FileSig("Áudio MP3 (ID3)", "mp3", "ID3".toByteArray(Charsets.US_ASCII)),
+        FileSig("Keystore Java (JKS)", "jks", byteArrayOf(0xFE.toByte(), 0xED.toByte(), 0xFE.toByte(), 0xED.toByte())),
+        FileSig("XML", "xml", "<?xml".toByteArray(Charsets.US_ASCII)),
+        FileSig("Chave privada PEM (RSA)", "pem", "-----BEGIN RSA PRIVATE KEY-----".toByteArray(Charsets.US_ASCII)),
+        FileSig("Chave privada PEM (genérica)", "pem", "-----BEGIN PRIVATE KEY-----".toByteArray(Charsets.US_ASCII)),
+        FileSig("Chave privada PEM (EC)", "pem", "-----BEGIN EC PRIVATE KEY-----".toByteArray(Charsets.US_ASCII)),
+        FileSig("Chave privada PEM (OpenSSH)", "pem", "-----BEGIN OPENSSH PRIVATE KEY-----".toByteArray(Charsets.US_ASCII)),
+        FileSig("Certificado PEM", "pem", "-----BEGIN CERTIFICATE-----".toByteArray(Charsets.US_ASCII))
+    )
+
+    private val sigByFirstByte: Map<Byte, List<FileSig>> by lazy { fileSignatures.groupBy { it.magic[0] } }
+
+    // Varredura O(n): so compara assinaturas cujo primeiro byte bate com o byte
+    // atual (dispatch por primeiro byte), em vez de testar todas em cada offset.
+    private fun scanSignatures(bytes: ByteArray, limit: Int): List<Pair<Int, FileSig>> {
+        val hits = mutableListOf<Pair<Int, FileSig>>()
+        val n = bytes.size
+        var i = 0
+        outer@ while (i < n) {
+            val candidates = sigByFirstByte[bytes[i]]
+            if (candidates != null) {
+                for (sig in candidates) {
+                    val m = sig.magic
+                    if (i + m.size > n) continue
+                    var match = true
+                    for (j in 1 until m.size) {
+                        if (bytes[i + j] != m[j]) { match = false; break }
+                    }
+                    if (match) {
+                        hits.add(i to sig)
+                        if (hits.size >= limit) break@outer
+                        break
+                    }
+                }
+            }
+            i++
+        }
+        return hits
+    }
+
+    // --------------------------------------------------------------- binwalk
+    private fun binwalkScan(bytes: ByteArray, name: String): JSONObject {
+        val hits = scanSignatures(bytes, limit = 3000)
+        val arr = JSONArray()
+        for ((offset, sig) in hits) {
+            arr.put(JSONObject().apply {
+                put("offset", offset); put("offset_hex", "0x" + offset.toString(16)); put("type", sig.name)
+            })
+        }
+        return JSONObject().apply {
+            put("file", name); put("size", bytes.size)
+            put("found", arr.length()); put("signatures", arr)
+            put("truncated", hits.size >= 3000)
+        }
+    }
+
+    // --------------------------------------------------------------- strings
+    private fun extractStrings(bytes: ByteArray, name: String, minLen: Int = 4): JSONObject {
+        val n = bytes.size
+        data class Hit(val offset: Int, val text: String, val kind: String)
+        val ascii = mutableListOf<Hit>()
+        run {
+            var i = 0; val sb = StringBuilder(); var start = -1
+            while (i <= n) {
+                val b = if (i < n) bytes[i].toInt() and 0xFF else -1
+                if (b in 0x20..0x7E) {
+                    if (start < 0) start = i
+                    sb.append(b.toChar())
+                } else {
+                    if (sb.length >= minLen) ascii.add(Hit(start, sb.toString(), "ascii"))
+                    sb.setLength(0); start = -1
+                    if (ascii.size >= 4000) break
+                }
+                i++
+            }
+        }
+        val wide = mutableListOf<Hit>()
+        run {
+            var i = 0; val sb = StringBuilder(); var start = -1
+            while (i + 1 < n) {
+                val lo = bytes[i].toInt() and 0xFF
+                val hi = bytes[i + 1].toInt() and 0xFF
+                if (hi == 0 && lo in 0x20..0x7E) {
+                    if (start < 0) start = i
+                    sb.append(lo.toChar()); i += 2
+                } else {
+                    if (sb.length >= minLen) wide.add(Hit(start, sb.toString(), "utf16le"))
+                    sb.setLength(0); start = -1; i++
+                    if (wide.size >= 2000) break
+                }
+            }
+            if (sb.length >= minLen) wide.add(Hit(start, sb.toString(), "utf16le"))
+        }
+
+        val emailRe = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+        val ipRe = Regex("""\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b""")
+        val urlRe = Regex("""^https?://""")
+        val arr = JSONArray()
+        (ascii + wide).sortedBy { it.offset }.take(3000).forEach { h ->
+            val tag = when {
+                h.text.contains("-----BEGIN") -> "chave/cert PEM"
+                urlRe.containsMatchIn(h.text) -> "URL"
+                emailRe.containsMatchIn(h.text) -> "e-mail"
+                ipRe.containsMatchIn(h.text) -> "IP"
+                secretPatterns.values.any { it.containsMatchIn(h.text) } -> "possível segredo"
+                else -> ""
+            }
+            arr.put(JSONObject().apply {
+                put("offset", h.offset); put("offset_hex", "0x" + h.offset.toString(16))
+                put("text", h.text); put("encoding", h.kind)
+                if (tag.isNotEmpty()) put("tag", tag)
+            })
+        }
+        return JSONObject().apply {
+            put("file", name); put("size", bytes.size)
+            put("count", arr.length()); put("strings", arr)
+            put("truncated", ascii.size >= 4000 || wide.size >= 2000)
+        }
+    }
+
+    // ----------------------------------------------------- carving (foremost/scalpel)
+    private fun carveFiles(bytes: ByteArray, name: String): JSONObject {
+        val carvable = setOf("png", "jpg", "gif", "zip", "pdf", "pem")
+        val hits = scanSignatures(bytes, limit = 500).filter { it.second.ext in carvable }
+        val ctx = webView.context.applicationContext
+        val dir = java.io.File(ctx.getExternalFilesDir(null), "carved")
+        dir.mkdirs()
+        val results = JSONArray()
+        var totalBytes = 0L
+        val maxTotal = 50_000_000L
+        val maxFiles = 30
+        val usedRanges = mutableListOf<IntRange>()
+        for ((offset, sig) in hits) {
+            if (results.length() >= maxFiles || totalBytes >= maxTotal) break
+            if (usedRanges.any { offset in it }) continue
+            val end = findCarveEnd(bytes, offset, sig) ?: continue
+            val size = end - offset
+            if (size <= 0 || size > 30_000_000) continue
+            usedRanges.add(offset until end)
+            val slice = bytes.copyOfRange(offset, end)
+            val fname = "carved_${System.currentTimeMillis()}_${results.length()}.${sig.ext}"
+            val outFile = java.io.File(dir, fname)
+            outFile.writeBytes(slice)
+            totalBytes += slice.size
+            val entry = JSONObject().apply {
+                put("offset", offset); put("size", slice.size); put("type", sig.name); put("path", outFile.absolutePath)
+            }
+            if (sig.ext in setOf("png", "jpg", "gif") && slice.size <= 500_000) {
+                entry.put("preview_base64", android.util.Base64.encodeToString(slice, android.util.Base64.NO_WRAP))
+                entry.put("mime", if (sig.ext == "jpg") "image/jpeg" else "image/${sig.ext}")
+            }
+            results.put(entry)
+        }
+        return JSONObject().apply {
+            put("file", name); put("size", bytes.size)
+            put("carved_count", results.length()); put("carved", results)
+            put("dir", dir.absolutePath)
+        }
+    }
+
+    private fun findCarveEnd(bytes: ByteArray, start: Int, sig: FileSig): Int? {
+        val n = bytes.size
+        val searchLimit = minOf(n, start + 25_000_000)
+        return when (sig.ext) {
+            "jpg" -> {
+                var i = start + 2
+                while (i < searchLimit - 1) {
+                    if ((bytes[i].toInt() and 0xFF) == 0xFF && (bytes[i + 1].toInt() and 0xFF) == 0xD9) return i + 2
+                    i++
+                }
+                null
+            }
+            "png" -> {
+                val marker = "IEND".toByteArray(Charsets.US_ASCII)
+                var i = start
+                while (i < searchLimit - marker.size) {
+                    if (bytes[i] == marker[0] && bytes[i + 1] == marker[1] && bytes[i + 2] == marker[2] && bytes[i + 3] == marker[3]) {
+                        return minOf(i + marker.size + 4, n) // IEND + CRC de 4 bytes
+                    }
+                    i++
+                }
+                null
+            }
+            "gif" -> {
+                var i = start
+                while (i < searchLimit) { if ((bytes[i].toInt() and 0xFF) == 0x3B) return i + 1; i++ }
+                null
+            }
+            "zip" -> {
+                val marker = byteArrayOf(0x50, 0x4B, 0x05, 0x06)
+                var lastEocd = -1
+                var i = start
+                while (i < searchLimit - 4) {
+                    if (bytes[i] == marker[0] && bytes[i + 1] == marker[1] && bytes[i + 2] == marker[2] && bytes[i + 3] == marker[3]) lastEocd = i
+                    i++
+                }
+                if (lastEocd < 0) return null
+                val clOff = lastEocd + 20
+                val commentLen = if (clOff + 1 < n) {
+                    (bytes[clOff].toInt() and 0xFF) or ((bytes[clOff + 1].toInt() and 0xFF) shl 8)
+                } else 0
+                minOf(lastEocd + 22 + commentLen, n)
+            }
+            "pdf" -> {
+                val marker = "%%EOF".toByteArray(Charsets.US_ASCII)
+                var lastEof = -1
+                var i = start
+                while (i < searchLimit - marker.size) {
+                    var match = true
+                    for (j in marker.indices) if (bytes[i + j] != marker[j]) { match = false; break }
+                    if (match) lastEof = i + marker.size
+                    i++
+                }
+                if (lastEof < 0) null else minOf(lastEof, n)
+            }
+            "pem" -> {
+                val endMarker = when {
+                    sig.name.contains("RSA") -> "-----END RSA PRIVATE KEY-----"
+                    sig.name.contains("EC") -> "-----END EC PRIVATE KEY-----"
+                    sig.name.contains("OpenSSH") -> "-----END OPENSSH PRIVATE KEY-----"
+                    sig.name.contains("Certificado") -> "-----END CERTIFICATE-----"
+                    else -> "-----END PRIVATE KEY-----"
+                }.toByteArray(Charsets.US_ASCII)
+                var i = start
+                while (i < searchLimit - endMarker.size) {
+                    var match = true
+                    for (j in endMarker.indices) if (bytes[i + j] != endMarker[j]) { match = false; break }
+                    if (match) return i + endMarker.size
+                    i++
+                }
+                null
+            }
+            else -> null
         }
     }
 
@@ -3126,5 +3726,10 @@ class NativeBridge(private val webView: WebView) {
         override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
         override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
         override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
+    }
+
+    companion object {
+        // Limite de tamanho p/ strings/binwalk/carving (arquivo inteiro vira ByteArray em memoria).
+        private const val MAX_FILE_BYTES = 20_000_000
     }
 }

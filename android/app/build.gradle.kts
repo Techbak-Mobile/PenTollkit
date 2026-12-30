@@ -41,4 +41,10 @@ dependencies {
     implementation("dnsjava:dnsjava:3.5.3")
     // Leitura de metadados EXIF (exiftool-lite): GPS, camera, timestamps.
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Cliente SMB puro-Java (SMBmap-lite: enumerar shares e testar acesso). LGPL.
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+    // Cliente SNMP puro-Java (snmpwalk). Apache-2.0.
+    implementation("org.snmp4j:snmp4j:3.13.4")
+    // Cliente SSH2 puro-Java, fork mantido do JSch (forca bruta SSH). BSD/ISC.
+    implementation("com.github.mwiede:jsch:2.28.10")
 }

@@ -27,8 +27,11 @@ import java.security.MessageDigest
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var nativeBridge: NativeBridge
     private var exifCallId: String? = null
     private var vpnCallId: String? = null
+    private var fileAnalysisCallId: String? = null
+    private var fileAnalysisMode: String? = null
 
     // Seletor de imagem (SAF) para o exiftool-lite. Registrado antes do onResume.
     private val exifPicker =
@@ -38,6 +41,29 @@ class MainActivity : AppCompatActivity() {
             val json = if (uri == null) "{\"ok\":false,\"error\":\"Seleção cancelada.\"}"
             else readExifJson(uri)
             resolveJs(cid, json)
+        }
+
+    // Seletor de QUALQUER arquivo (SAF), usado por strings/binwalk/carving.
+    // Le os bytes aqui (I/O rapido) e repassa pra NativeBridge.processPickedFile,
+    // que faz a analise pesada fora da UI thread.
+    private val filePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val cid = fileAnalysisCallId ?: return@registerForActivityResult
+            val mode = fileAnalysisMode ?: "strings"
+            fileAnalysisCallId = null
+            fileAnalysisMode = null
+            if (uri == null) {
+                resolveJs(cid, "{\"ok\":false,\"error\":\"Seleção cancelada.\"}")
+            } else {
+                try {
+                    val name = queryDisplayName(uri) ?: "arquivo"
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Não foi possível ler o arquivo.")
+                    nativeBridge.processPickedFile(cid, mode, bytes, name)
+                } catch (e: Exception) {
+                    resolveJs(cid, "{\"ok\":false,\"error\":${JSONObject.quote("Falha ao ler arquivo: ${e.message}")}}")
+                }
+            }
         }
 
     // Dialogo de consentimento de VPN (obrigatorio pelo Android para o monitor de DNS).
@@ -67,7 +93,8 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = false
         }
 
-        webView.addJavascriptInterface(NativeBridge(webView), "PenNative")
+        nativeBridge = NativeBridge(webView)
+        webView.addJavascriptInterface(nativeBridge, "PenNative")
         webView.loadUrl("file:///android_asset/index.html")
 
         requestWifiPermissions()
@@ -114,6 +141,28 @@ class MainActivity : AppCompatActivity() {
             exifCallId = null
             resolveJs(callId, "{\"ok\":false,\"error\":\"Sem app de arquivos disponível.\"}")
         }
+    }
+
+    /** Chamado pela ponte nativa: abre o seletor de qualquer arquivo (strings/binwalk/carve). */
+    fun pickFileForAnalysis(callId: String, mode: String) {
+        fileAnalysisCallId = callId
+        fileAnalysisMode = mode
+        try {
+            filePicker.launch(arrayOf("*/*"))
+        } catch (e: Exception) {
+            fileAnalysisCallId = null
+            fileAnalysisMode = null
+            resolveJs(callId, "{\"ok\":false,\"error\":\"Sem app de arquivos disponível.\"}")
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = try {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    } catch (_: Exception) {
+        null
     }
 
     /** Chamado pela ponte nativa: pede o consentimento de VPN e, se concedido, inicia o monitor de DNS. */
